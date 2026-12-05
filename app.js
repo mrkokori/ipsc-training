@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.11.15.2";
+const APP_VERSION = "2026.12.05.1";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -29,6 +29,14 @@ const RQ_COUNTS = [10, 20, 40];
 const RQ_TYPES = { mixed: "Gemischt", single: "Eine Antwort", multi: "Mehrere Antworten" };
 let rulesQuiz = { stats: {}, round: 0, prefs: { chapters: [], count: 20, type: "mixed" } };
 let rqRun = null; // laufende Runde
+
+// Trainings-Match (Logik ganz unten bei initTrainingMatches)
+const TRAINING_MATCHES_KEY = "ipscTrainingMatches";
+const TM_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
+const TM_HIT_KEYS = ["a", "c", "d", "m"];
+const TM_EXTRA_MAX = 3; // NS/NPM pro Ziel: Antippen zählt 0 → 1 → 2 → 3 → 0
+let trainingMatches = [];
+let tmState = null; // { view, matchId, stageId, shooterId, draft, division }
 
 // Einstellungen
 const TIMER_DELAYS = { "2-4": "zufällig 2–4 s", "1-3": "zufällig 1–3 s", "3-3": "fest 3 s" };
@@ -281,6 +289,7 @@ async function init() {
   safeInit("Matches", initMatches);
   safeInit("Statistik", initStats);
   safeInit("Regel-Quiz", initRulesQuiz);
+  safeInit("Trainings-Match", initTrainingMatches);
   safeInit("Trainingspläne", initPlans);
   safeInit("Druckvorlagen", initPrintTargets);
   safeInit("Mehrere teilen", initMultiShare);
@@ -292,7 +301,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (closeStageEditor()) return;
-      closeDetail(); closeCreate(); closeSettings(); closeJournal(); closePrintTargets(); closeMatches(); closePlans(); closeStats(); closeRulesQuiz(); closeMultiShare();
+      closeDetail(); closeCreate(); closeSettings(); closeJournal(); closePrintTargets(); closeMatches(); closePlans(); closeStats(); closeRulesQuiz(); closeTrainingMatches(); closeMultiShare();
     }
   });
 
@@ -4461,14 +4470,14 @@ function exportAll() {
     customDrills,
     editedBuiltins,
     deletedBuiltinIds,
-    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
+    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, trainingMatches, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
     ...(!includeScores && customPlans.length ? { plans: customPlans } : {})
   };
   downloadJSON(JSON.stringify(payload, null, 2), "ipsc-training-export.json");
   localStorage.setItem(LAST_EXPORT_KEY, new Date().toISOString());
   document.getElementById("export-reminder-banner").classList.add("hidden");
   showDbMsg(includeScores
-    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Plänen und Quiz-Fortschritt) heruntergeladen."
+    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Trainings-Matches, Plänen und Quiz-Fortschritt) heruntergeladen."
     : "Export heruntergeladen – Datei an Kollegen weitergeben, die können sie importieren.");
 }
 
@@ -4740,6 +4749,15 @@ function importFile(file) {
         }
         if (matchesAdded) saveMatches();
       }
+      let tmAdded = 0;
+      if (Array.isArray(data.trainingMatches)) {
+        const known = new Set(trainingMatches.map(m => m.id));
+        for (const m of sanitizeTrainingMatches(data.trainingMatches)) {
+          if (known.has(m.id)) continue;
+          trainingMatches.push(m); known.add(m.id); tmAdded++;
+        }
+        if (tmAdded) saveTrainingMatches();
+      }
       if (Array.isArray(data.plans)) {
         const known = new Set(customPlans.map(pl => pl.id));
         for (const pl of sanitizePlans(data.plans)) {
@@ -4774,6 +4792,7 @@ function importFile(file) {
       if (scoresAdded) parts.push(`${scoresAdded} Ergebnis(se) übernommen`);
       if (sessionsAdded) parts.push(`${sessionsAdded} Trainingseinheit(en) übernommen`);
       if (matchesAdded) parts.push(`${matchesAdded} Match(es) übernommen`);
+      if (tmAdded) parts.push(`${tmAdded} Trainings-Match(es) übernommen`);
       if (plansAdded) parts.push(`${plansAdded} Trainingsplan/-pläne übernommen`);
       if (quizMerged) parts.push(`Quiz-Fortschritt für ${quizMerged} Frage(n) übernommen`);
       if (keptLocalEdits) parts.push(`${keptLocalEdits} eigene Bearbeitung(en) beibehalten`);
@@ -5804,4 +5823,655 @@ function shooterEl(s) {
       <polygon points="${shooterTrianglePoints(s.x, s.y, s.facing)}" fill="#e8620c"/>
       ${textEl(s.x, s.y + 26, s.label, "#e8620c", 11)}
     </g>`;
+}
+
+// ---------- Trainings-Match: Gruppenwertung wie in PractiScore ----------
+// Stages mit Anzahl Papier- und Stahlzielen anlegen, Schützen eintragen und je
+// Schütze und Stage Zeit sowie A/C/D/M/NS/NPM pro Ziel antippen. Ausgewertet wird
+// nach IPSC: Hit-Factor je Stage, Stagepunkte im Verhältnis zum besten HF, Summe
+// über alle Stages. Alles bleibt lokal auf dem Gerät (ipscTrainingMatches).
+
+
+function tmNewId(prefix) { return newCustomId().replace("custom", prefix); }
+
+function tmUniqueIds(list, prefix) {
+  const seen = new Set();
+  for (const item of list) {
+    if (!item.id || seen.has(item.id)) item.id = tmNewId(prefix);
+    seen.add(item.id);
+  }
+  return list;
+}
+
+function sanitizeTmRow(raw, steel) {
+  const r = raw && typeof raw === "object" ? raw : {};
+  const cap = steel ? 1 : 4;
+  const row = {};
+  for (const [k] of TM_COLS) {
+    const isHit = TM_HIT_KEYS.includes(k);
+    row[k] = steel && (k === "c" || k === "d") ? 0 : cleanInt(r[k], 0, 0, isHit ? cap : TM_EXTRA_MAX);
+  }
+  return row;
+}
+
+function sanitizeTmScore(raw, stage) {
+  if (!raw || typeof raw !== "object") return null;
+  const rows = (list, n, steel) => Array.from({ length: n }, (_, i) =>
+    tmClampRow(sanitizeTmRow(Array.isArray(list) ? list[i] : null, steel), steel ? 1 : stage.hits));
+  return {
+    time: Math.round(cleanNum(raw.time, 0, 0, 999) * 100) / 100,
+    proc: cleanInt(raw.proc, 0, 0, 50),
+    dnf: !!raw.dnf,
+    paper: rows(raw.paper, stage.paper, false),
+    steel: rows(raw.steel, stage.steel, true)
+  };
+}
+
+// Mehr Treffer als das Ziel verlangt werden beim Verkleinern einer Stage abgeschnitten
+function tmClampRow(row, cap) {
+  let over = TM_HIT_KEYS.reduce((n, k) => n + row[k], 0) - cap;
+  for (const k of ["m", "d", "c", "a"]) {
+    if (over <= 0) break;
+    const take = Math.min(row[k], over);
+    row[k] -= take; over -= take;
+  }
+  return row;
+}
+
+function sanitizeTrainingMatch(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const stages = tmUniqueIds(cleanArr(raw.stages, 30).filter(s => s && typeof s === "object").map((s, i) => ({
+    id: cleanId(s.id),
+    name: cleanStr(s.name, 80).trim() || `Stage ${i + 1}`,
+    paper: cleanInt(s.paper, 0, 0, 40),
+    hits: cleanInt(s.hits, 2, 1, 4),
+    steel: cleanInt(s.steel, 0, 0, 40)
+  })), "tmstage");
+  const shooters = tmUniqueIds(cleanArr(raw.shooters, 60).filter(s => s && typeof s === "object").map((s, i) => ({
+    id: cleanId(s.id),
+    name: cleanStr(s.name, 60).trim() || `Schütze ${i + 1}`,
+    major: !!s.major,
+    division: DIVISIONS.includes(s.division) ? s.division : ""
+  })), "tmshooter");
+  const scores = {};
+  const src = raw.scores && typeof raw.scores === "object" ? raw.scores : {};
+  for (const st of stages) {
+    for (const sh of shooters) {
+      const key = st.id + "|" + sh.id;
+      if (!Object.prototype.hasOwnProperty.call(src, key)) continue;
+      const clean = sanitizeTmScore(src[key], st);
+      if (clean) scores[key] = clean;
+    }
+  }
+  return {
+    id: cleanId(raw.id) || tmNewId("tmatch"),
+    name: cleanStr(raw.name, 120).trim() || "Trainings-Match",
+    date: typeof raw.date === "string" && /^\d{4}-\d{2}-\d{2}$/.test(raw.date) ? raw.date : localDateKey(new Date()),
+    stages, shooters, scores
+  };
+}
+
+function sanitizeTrainingMatches(list) { return cleanArr(list, 300).map(sanitizeTrainingMatch).filter(Boolean); }
+function saveTrainingMatches() { saveJSON(TRAINING_MATCHES_KEY, trainingMatches); }
+
+function tmMaxPoints(stage) { return (stage.paper * stage.hits + stage.steel) * 5; }
+function tmMinRounds(stage) { return stage.paper * stage.hits + stage.steel; }
+
+function tmEmptyScore(stage) { return sanitizeTmScore({}, stage); }
+
+// Summen, Punkte und Hit-Factor eines Stage-Ergebnisses. Stahltreffer stehen in
+// Spalte A und zählen wie ein A (5 Punkte), Fehlschüsse auf Stahl als Miss.
+function tmTotals(score, major) {
+  const t = { a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 };
+  for (const row of score.paper.concat(score.steel)) for (const [k] of TM_COLS) t[k] += row[k];
+  t.proc = score.proc;
+  t.points = score.dnf ? 0 : calcIpscPoints(t.a, t.c, t.d, t.m, t.ns, t.proc, major);
+  t.hf = score.dnf ? 0 : calcHitFactor(t.points, score.time);
+  return t;
+}
+
+function tmMissingHits(score, stage) {
+  const missing = (rows, cap) => rows.reduce((n, r) => n + Math.max(0, cap - TM_HIT_KEYS.reduce((s, k) => s + r[k], 0)), 0);
+  return missing(score.paper, stage.hits) + missing(score.steel, 1);
+}
+
+// Antippen einer Zelle wie in PractiScore: Wert zählt hoch, bis das Ziel voll ist.
+// Ist das Ziel voll, wandert ein Treffer aus einer anderen Spalte hierher; ist die
+// Spalte selbst voll, springt sie auf 0 zurück.
+function tmTapCell(row, key, cap) {
+  if (!TM_HIT_KEYS.includes(key)) {
+    row[key] = row[key] >= TM_EXTRA_MAX ? 0 : row[key] + 1;
+    return row;
+  }
+  if (row[key] >= cap) { row[key] = 0; return row; }
+  const total = TM_HIT_KEYS.reduce((n, k) => n + row[k], 0);
+  if (total >= cap) {
+    const from = TM_HIT_KEYS.find(k => k !== key && row[k] > 0);
+    if (from) row[from]--;
+    else { row[key] = 0; return row; }
+  }
+  row[key]++;
+  return row;
+}
+
+// Rangliste: pro Stage bekommt der beste Hit-Factor die vollen Stagepunkte,
+// alle anderen anteilig. Gesamt = Summe der Stagepunkte (wie im IPSC-Match).
+function tmResults(tm, division = null) {
+  const shooters = tm.shooters.filter(sh => division === null || sh.division === division);
+  const stages = tm.stages.map(stage => {
+    const max = tmMaxPoints(stage);
+    const entries = shooters
+      .map(sh => {
+        const score = tm.scores[stage.id + "|" + sh.id];
+        return score ? { shooter: sh, score, totals: tmTotals(score, sh.major) } : null;
+      })
+      .filter(Boolean);
+    const best = entries.reduce((b, e) => Math.max(b, e.totals.hf), 0);
+    for (const e of entries) {
+      e.stagePoints = best > 0 ? Math.round(e.totals.hf / best * max * 10000) / 10000 : 0;
+      e.percent = best > 0 ? e.totals.hf / best * 100 : 0;
+    }
+    entries.sort((x, y) => y.totals.hf - x.totals.hf || x.score.time - y.score.time);
+    return { stage, max, best, entries };
+  });
+  const overall = shooters.map(sh => {
+    let points = 0, done = 0;
+    const hits = { a: 0, c: 0, d: 0, m: 0, ns: 0, proc: 0 };
+    for (const s of stages) {
+      const e = s.entries.find(x => x.shooter.id === sh.id);
+      if (!e) continue;
+      points += e.stagePoints; done++;
+      for (const k of Object.keys(hits)) hits[k] += e.totals[k];
+    }
+    return { shooter: sh, points: Math.round(points * 10000) / 10000, done, hits };
+  }).sort((x, y) => y.points - x.points || y.done - x.done);
+  const top = overall.length ? overall[0].points : 0;
+  for (const o of overall) o.percent = top > 0 ? o.points / top * 100 : 0;
+  return { stages, overall };
+}
+
+function tmShareText(tm, division = null) {
+  const res = tmResults(tm, division);
+  const lines = [`🎯 Trainings-Match „${tm.name}“ – ${formatDateKey(tm.date)}${division !== null ? ` (${division || "ohne Division"})` : ""}`, "", "Gesamt:"];
+  res.overall.forEach((o, i) => lines.push(`${i + 1}. ${o.shooter.name} – ${o.points.toFixed(2)} Pkt (${o.percent.toFixed(2)} %)`));
+  for (const s of res.stages) {
+    if (!s.entries.length) continue;
+    lines.push("", `${s.stage.name}:`);
+    s.entries.forEach((e, i) => lines.push(`${i + 1}. ${e.shooter.name} – HF ${e.totals.hf.toFixed(4)} (${e.score.dnf ? "DNF" : e.score.time.toFixed(2) + " s"}, ${e.totals.points} Pkt)`));
+  }
+  return lines.join("\n");
+}
+
+// Ergebnis eines Schützen in die eigene Match-Analyse übernehmen.
+// Der beste HF der Gruppe wird als „HF Stagesieger“ eingetragen.
+function tmToMatch(tm, shooterId) {
+  const sh = tm.shooters.find(s => s.id === shooterId);
+  if (!sh) return null;
+  const res = tmResults(tm);
+  const stages = res.stages.map(s => {
+    const e = s.entries.find(x => x.shooter.id === shooterId);
+    if (!e) return null;
+    const t = e.totals;
+    return { name: s.stage.name, alpha: t.a, charlie: t.c, delta: t.d, mike: t.m, noshoot: t.ns, procedural: t.proc,
+      time: e.score.dnf ? 0 : e.score.time, maxPoints: s.max, winnerHF: s.best };
+  }).filter(Boolean);
+  if (!stages.length) return null;
+  return sanitizeMatch({
+    id: "match-" + tm.id + "-" + sh.id, name: tm.name, date: tm.date, division: sh.division, major: sh.major,
+    notes: `Aus dem Trainings-Match übernommen (${tm.shooters.length} Schützen).`, stages
+  });
+}
+
+// ---------- Trainings-Match: Oberfläche ----------
+
+function initTrainingMatches() {
+  trainingMatches = sanitizeTrainingMatches(loadJSON(TRAINING_MATCHES_KEY, []));
+  const overlayEl = document.getElementById("tm-overlay");
+  document.getElementById("tm-btn").addEventListener("click", openTrainingMatches);
+  document.getElementById("tm-close").addEventListener("click", closeTrainingMatches);
+  overlayEl.addEventListener("click", (e) => { if (e.target === overlayEl) closeTrainingMatches(); });
+  const box = document.getElementById("tm-content");
+  box.addEventListener("click", handleTmClick);
+  box.addEventListener("input", handleTmInput);
+}
+
+function openTrainingMatches() {
+  if (!tmState) tmState = { view: "list" };
+  renderTm();
+  const overlayEl = document.getElementById("tm-overlay");
+  if (overlayEl.classList.contains("hidden")) {
+    overlayEl.classList.remove("hidden");
+    lockBodyScroll();
+  }
+}
+
+function closeTrainingMatches() {
+  const overlayEl = document.getElementById("tm-overlay");
+  if (!overlayEl || overlayEl.classList.contains("hidden")) return;
+  overlayEl.classList.add("hidden");
+  unlockBodyScroll();
+}
+
+function tmCurrent() { return tmState && trainingMatches.find(m => m.id === tmState.matchId); }
+
+function tmGo(view, extra = {}) {
+  tmState = { ...tmState, ...extra, view };
+  renderTm();
+  const panel = document.querySelector("#tm-overlay .detail-panel");
+  if (panel) panel.scrollTop = 0;
+}
+
+function renderTm() {
+  const tm = tmCurrent();
+  const view = tmState.view;
+  if (view === "setup") return renderTmSetup();
+  if (!tm) return renderTmList();
+  if (view === "match") return renderTmMatch(tm);
+  if (view === "score") return renderTmScore(tm);
+  if (view === "results") return renderTmResults(tm);
+  return renderTmList();
+}
+
+function renderTmList() {
+  const box = document.getElementById("tm-content");
+  const sorted = trainingMatches.slice().sort((a, b) => b.date.localeCompare(a.date));
+  box.innerHTML = `
+    <h2>Trainings-Match</h2>
+    <p class="settings-note">Stages mit Papier- und Stahlzielen anlegen, Schützen eintragen und wie in PractiScore Zeit und Treffer antippen. Die App rechnet Hit-Factor und Stagepunkte und zeigt die Rangliste der Gruppe.</p>
+    <button type="button" class="save-btn" data-action="new">+ Neues Trainings-Match</button>
+    <div class="journal-list">
+      ${sorted.length ? sorted.map(m => {
+        const done = Object.keys(m.scores).length, total = m.stages.length * m.shooters.length;
+        return `<button type="button" class="journal-item" data-action="open" data-id="${escapeHtml(m.id)}">
+          <span class="journal-date">${formatDateKey(m.date)}</span>
+          <span class="journal-where"><strong>${escapeHtml(m.name)}</strong></span>
+          <span class="journal-meta">${m.stages.length} Stage${m.stages.length === 1 ? "" : "s"}, ${m.shooters.length} Schütze${m.shooters.length === 1 ? "" : "n"}, ${done}/${total} gewertet</span>
+        </button>`;
+      }).join("") : `<p class="score-empty">Noch keine Trainings-Matches.</p>`}
+    </div>`;
+}
+
+function tmSetupStageHtml(s, i) {
+  const opts = [1, 2, 3, 4].map(n => `<option value="${n}"${s.hits === n ? " selected" : ""}>${n}</option>`).join("");
+  return `
+    <div class="stage-card tm-setup-stage" data-id="${escapeHtml(s.id || "")}">
+      <div class="stage-card-head">
+        <input type="text" class="stage-name" data-key="name" maxlength="80" value="${escapeHtml(s.name || `Stage ${i + 1}`)}" aria-label="Stage-Name">
+        <button type="button" class="delete-btn" data-action="remove-stage" data-index="${i}">Entfernen</button>
+      </div>
+      <div class="score-form">
+        <label class="score-field"><span>Papierziele</span><input type="number" min="0" max="40" step="1" inputmode="numeric" data-key="paper" value="${s.paper || ""}" placeholder="0"></label>
+        <label class="score-field"><span>Treffer/Ziel</span><select data-key="hits">${opts}</select></label>
+        <label class="score-field"><span>Stahlziele</span><input type="number" min="0" max="40" step="1" inputmode="numeric" data-key="steel" value="${s.steel || ""}" placeholder="0"></label>
+      </div>
+    </div>`;
+}
+
+function tmSetupShooterHtml(s, i) {
+  return `
+    <div class="tm-setup-shooter" data-id="${escapeHtml(s.id || "")}">
+      <input type="text" data-key="name" maxlength="60" value="${escapeHtml(s.name || "")}" placeholder="Name" list="tm-known-shooters" autocomplete="off" aria-label="Name Schütze ${i + 1}">
+      <select data-key="division" aria-label="Division">
+        <option value="">Division –</option>
+        ${DIVISIONS.map(d => `<option value="${escapeHtml(d)}"${s.division === d ? " selected" : ""}>${escapeHtml(d)}</option>`).join("")}
+      </select>
+      <select data-key="pf" aria-label="Power Factor">
+        <option value="minor"${s.major ? "" : " selected"}>Minor</option>
+        <option value="major"${s.major ? " selected" : ""}>Major</option>
+      </select>
+      <button type="button" class="delete-btn" data-action="remove-shooter" data-index="${i}" aria-label="Schütze entfernen">×</button>
+    </div>`;
+}
+
+// Schützen aus früheren Trainings-Matches als Vorschlag beim Eintippen,
+// jeweils mit Division und Power Factor aus dem letzten Match.
+function tmKnownShooters() {
+  const seen = new Map();
+  for (const m of trainingMatches.slice().sort((a, b) => b.date.localeCompare(a.date))) {
+    for (const sh of m.shooters) {
+      const key = sh.name.trim().toLowerCase();
+      if (key && !seen.has(key)) seen.set(key, { name: sh.name, division: sh.division, major: sh.major });
+    }
+  }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name, "de"));
+}
+
+function renderTmSetup() {
+  const box = document.getElementById("tm-content");
+  const existing = tmCurrent();
+  const d = tmState.draft || existing || {
+    name: "Training " + formatDateKey(localDateKey(new Date())), date: localDateKey(new Date()),
+    stages: [{ name: "Stage 1", paper: 0, hits: 2, steel: 0 }],
+    shooters: [{ name: "", major: settings.powerFactor === "major", division: "" }]
+  };
+  box.innerHTML = `
+    <h2>${existing ? "Trainings-Match bearbeiten" : "Neues Trainings-Match"}</h2>
+    <div class="form-grid">
+      <label class="form-field"><span>Name</span><input type="text" id="tm-name" maxlength="120" value="${escapeHtml(d.name)}"></label>
+      <label class="form-field"><span>Datum</span><input type="date" id="tm-date" value="${escapeHtml(d.date)}"></label>
+    </div>
+    <h3>Stages</h3>
+    <div id="tm-setup-stages">${d.stages.map(tmSetupStageHtml).join("")}</div>
+    <button type="button" class="tool-btn" data-action="add-stage">+ Stage</button>
+    <h3>Schützen</h3>
+    <datalist id="tm-known-shooters">${tmKnownShooters().map(k => `<option value="${escapeHtml(k.name)}"></option>`).join("")}</datalist>
+    <div id="tm-setup-shooters">${d.shooters.map(tmSetupShooterHtml).join("")}</div>
+    <button type="button" class="tool-btn" data-action="add-shooter">+ Schütze</button>
+    ${existing && Object.keys(existing.scores).length ? `<p class="settings-note">Weniger Ziele oder Treffer pro Ziel kürzen bereits eingetragene Ergebnisse. Entfernte Stages oder Schützen verlieren ihre Wertung.</p>` : ""}
+    <div class="form-actions tm-actions">
+      <button type="button" class="save-btn" data-action="save-setup">Speichern</button>
+      <button type="button" class="tool-btn" data-action="${existing ? "back-match" : "back-list"}">Abbrechen</button>
+      ${existing ? `<button type="button" class="delete-btn" data-action="delete-match">Match löschen</button>` : ""}
+    </div>
+    <p class="rq-setup-msg" id="tm-setup-msg"></p>`;
+}
+
+function readTmSetup() {
+  const val = (el, k) => { const f = el.querySelector(`[data-key="${k}"]`); return f ? f.value : ""; };
+  return {
+    name: document.getElementById("tm-name").value,
+    date: document.getElementById("tm-date").value,
+    stages: [...document.querySelectorAll("#tm-setup-stages .tm-setup-stage")].map(el => ({
+      id: el.dataset.id || null, name: val(el, "name"), paper: cleanInt(val(el, "paper"), 0, 0, 40),
+      hits: cleanInt(val(el, "hits"), 2, 1, 4), steel: cleanInt(val(el, "steel"), 0, 0, 40)
+    })),
+    shooters: [...document.querySelectorAll("#tm-setup-shooters .tm-setup-shooter")].map(el => ({
+      id: el.dataset.id || null, name: val(el, "name"), division: val(el, "division"), major: val(el, "pf") === "major"
+    }))
+  };
+}
+
+function saveTmSetup() {
+  const draft = readTmSetup();
+  const msg = document.getElementById("tm-setup-msg");
+  draft.shooters = draft.shooters.filter(s => s.name.trim());
+  if (!draft.stages.length) { msg.textContent = "Leg mindestens eine Stage an."; return; }
+  const empty = draft.stages.find(s => s.paper + s.steel === 0);
+  if (empty) { msg.textContent = `„${empty.name || "Stage"}“ hat noch keine Ziele.`; return; }
+  if (!draft.shooters.length) { msg.textContent = "Trag mindestens einen Schützen ein."; return; }
+  const existing = tmCurrent();
+  const clean = sanitizeTrainingMatch({ ...draft, id: existing ? existing.id : null, scores: existing ? existing.scores : {} });
+  if (existing) trainingMatches[trainingMatches.indexOf(existing)] = clean;
+  else trainingMatches.push(clean);
+  saveTrainingMatches();
+  tmGo("match", { matchId: clean.id, stageId: clean.stages[0].id, draft: null });
+}
+
+function renderTmMatch(tm) {
+  const box = document.getElementById("tm-content");
+  const stage = tm.stages.find(s => s.id === tmState.stageId) || tm.stages[0];
+  tmState.stageId = stage.id;
+  const doneAll = Object.keys(tm.scores).length, total = tm.stages.length * tm.shooters.length;
+  box.innerHTML = `
+    <h2>${escapeHtml(tm.name)}</h2>
+    <p class="settings-note">${formatDateKey(tm.date)} · ${doneAll}/${total} Ergebnisse eingetragen</p>
+    <div class="form-actions tm-actions">
+      <button type="button" class="save-btn" data-action="results">🏆 Ergebnis</button>
+      <button type="button" class="tool-btn" data-action="edit-setup">✎ Stages &amp; Schützen</button>
+      <button type="button" class="tool-btn" data-action="back-list">← Alle Trainings-Matches</button>
+    </div>
+    <div class="rq-chips tm-stage-chips">
+      ${tm.stages.map(s => {
+        const n = tm.shooters.filter(sh => tm.scores[s.id + "|" + sh.id]).length;
+        return `<button type="button" class="rq-chip${s.id === stage.id ? " active" : ""}" data-action="stage" data-id="${escapeHtml(s.id)}">${escapeHtml(s.name)} <span class="rq-chip-n">${n}/${tm.shooters.length}</span></button>`;
+      }).join("")}
+    </div>
+    <p class="settings-note">${stage.paper} Papierziel${stage.paper === 1 ? "" : "e"} à ${stage.hits} Treffer, ${stage.steel} Stahl – mind. ${tmMinRounds(stage)} Schuss, max. ${tmMaxPoints(stage)} Punkte</p>
+    <div class="journal-list">
+      ${tm.shooters.map(sh => {
+        const score = tm.scores[stage.id + "|" + sh.id];
+        const t = score ? tmTotals(score, sh.major) : null;
+        return `<button type="button" class="journal-item${score ? " tm-done" : ""}" data-action="score" data-id="${escapeHtml(sh.id)}">
+          <span class="journal-where"><strong>${escapeHtml(sh.name)}</strong> ${sh.major ? "Major" : "Minor"}${sh.division ? " · " + escapeHtml(sh.division) : ""}</span>
+          <span class="journal-meta">${t ? (score.dnf ? "DNF" : `${score.time.toFixed(2)} s · ${t.points} Pkt · HF ${t.hf.toFixed(4)}`) : "offen – antippen zum Werten"}</span>
+        </button>`;
+      }).join("")}
+    </div>`;
+}
+
+function renderTmScore(tm) {
+  const box = document.getElementById("tm-content");
+  const stage = tm.stages.find(s => s.id === tmState.stageId);
+  const sh = tm.shooters.find(s => s.id === tmState.shooterId);
+  if (!stage || !sh) return tmGo("match");
+  if (!tmState.draft) tmState.draft = JSON.parse(JSON.stringify(tm.scores[stage.id + "|" + sh.id] || tmEmptyScore(stage)));
+  const score = tmState.draft;
+  const rowHtml = (row, i, steel) => {
+    const cap = steel ? 1 : stage.hits;
+    const full = TM_HIT_KEYS.reduce((n, k) => n + row[k], 0) >= cap;
+    return `<tr class="tm-row${full ? " done" : ""}">
+      <th scope="row"><button type="button" class="tm-rowlabel" data-action="clear-row" data-steel="${steel ? 1 : 0}" data-index="${i}" aria-label="Ziel ${steel ? "S" : "T"}${i + 1} leeren">${steel ? "S" : "T"}${i + 1}</button></th>
+      ${TM_COLS.map(([k, label]) => {
+        if (steel && (k === "c" || k === "d")) return `<td><span class="tm-cell tm-cell-off"></span></td>`;
+        const shown = steel && k === "a" ? "Hit" : label;
+        return `<td><button type="button" class="tm-cell${row[k] ? " on" : ""}" data-action="tap" data-steel="${steel ? 1 : 0}" data-index="${i}" data-key="${k}" aria-label="${shown} ${steel ? "S" : "T"}${i + 1}: ${row[k]}">${row[k] ? row[k] : shown}</button></td>`;
+      }).join("")}
+    </tr>`;
+  };
+  box.innerHTML = `
+    <h2 class="tm-score-title">${escapeHtml(sh.name)} <span class="tm-dim">(${sh.major ? "Major" : "Minor"}${sh.division ? "/" + escapeHtml(sh.division) : ""})</span></h2>
+    <p class="tm-stage-name">${escapeHtml(stage.name)}</p>
+    <div class="tm-topline">
+      <label class="score-field tm-time"><span>Zeit (s)</span><input type="number" id="tm-time" min="0" max="999" step="0.01" inputmode="decimal" value="${score.time || ""}" placeholder="0.00"${score.dnf ? " disabled" : ""}></label>
+      <div class="score-field tm-proc"><span>Procedurals</span>
+        <div class="tm-stepper">
+          <button type="button" class="tool-btn" data-action="proc" data-delta="-1" aria-label="Procedural weniger">−</button>
+          <strong id="tm-proc-val">${score.proc}</strong>
+          <button type="button" class="tool-btn" data-action="proc" data-delta="1" aria-label="Procedural mehr">+</button>
+        </div>
+      </div>
+    </div>
+    <table class="tm-grid">
+      <thead><tr><th>Ziel</th>${TM_COLS.map(([, l]) => `<th>${l}</th>`).join("")}</tr></thead>
+      <tbody>
+        ${score.paper.map((r, i) => rowHtml(r, i, false)).join("")}
+        ${score.steel.map((r, i) => rowHtml(r, i, true)).join("")}
+      </tbody>
+    </table>
+    <p class="tm-live" id="tm-live"></p>
+    <div class="form-actions tm-actions">
+      <button type="button" class="tool-btn${score.dnf ? " active" : ""}" data-action="dnf">DNF/0</button>
+      <button type="button" class="save-btn" data-action="save-score">Speichern</button>
+      <button type="button" class="save-btn" data-action="save-next">Speichern &amp; nächster</button>
+      <button type="button" class="tool-btn" data-action="back-match">Abbrechen</button>
+      ${tm.scores[stage.id + "|" + sh.id] ? `<button type="button" class="delete-btn" data-action="delete-score">Wertung löschen</button>` : ""}
+    </div>`;
+  updateTmLive();
+}
+
+function updateTmLive() {
+  const tm = tmCurrent();
+  const el = document.getElementById("tm-live");
+  if (!tm || !el || !tmState.draft) return;
+  const stage = tm.stages.find(s => s.id === tmState.stageId);
+  const sh = tm.shooters.find(s => s.id === tmState.shooterId);
+  const t = tmTotals(tmState.draft, sh.major);
+  const missing = tmMissingHits(tmState.draft, stage);
+  el.textContent = tmState.draft.dnf
+    ? "DNF – die Stage wird mit 0 Punkten gewertet."
+    : `A ${t.a} · C ${t.c} · D ${t.d} · M ${t.m} · NS ${t.ns} · Proc ${t.proc} → ${t.points} Pkt · HF ${t.hf.toFixed(4)}${missing ? ` · noch ${missing} Treffer offen` : ""}`;
+}
+
+function saveTmScore(next) {
+  const tm = tmCurrent();
+  const stage = tm.stages.find(s => s.id === tmState.stageId);
+  const score = tmState.draft;
+  if (!score.dnf) {
+    if (!(score.time > 0)) { alert("Bitte die Zeit eintragen (oder DNF wählen)."); return; }
+    const missing = tmMissingHits(score, stage);
+    if (missing) {
+      if (!confirm(`Es fehlen noch ${missing} Treffer. Die fehlenden als Miss werten und speichern?`)) return;
+      const fill = (rows, cap) => rows.forEach(r => { r.m += Math.max(0, cap - TM_HIT_KEYS.reduce((n, k) => n + r[k], 0)); });
+      fill(score.paper, stage.hits); fill(score.steel, 1);
+    }
+  }
+  tm.scores[stage.id + "|" + tmState.shooterId] = sanitizeTmScore(score, stage);
+  saveTrainingMatches();
+  if (next) {
+    const idx = tm.shooters.findIndex(s => s.id === tmState.shooterId);
+    const order = tm.shooters.slice(idx + 1).concat(tm.shooters.slice(0, idx));
+    const open = order.find(s => !tm.scores[stage.id + "|" + s.id]);
+    if (open) return tmGo("score", { shooterId: open.id, draft: null });
+  }
+  tmGo("match", { draft: null });
+}
+
+function renderTmResults(tm) {
+  const box = document.getElementById("tm-content");
+  const divisions = [...new Set(tm.shooters.map(s => s.division))];
+  const division = tmActiveDivision(tm);
+  const res = tmResults(tm, division);
+  const shootersWithScores = tm.shooters.filter(sh => tm.stages.some(st => tm.scores[st.id + "|" + sh.id]));
+  box.innerHTML = `
+    <h2>🏆 ${escapeHtml(tm.name)}</h2>
+    <p class="settings-note">${formatDateKey(tm.date)} · Stagepunkte: bester Hit-Factor je Stage bekommt die vollen Punkte, alle anderen anteilig.</p>
+    ${divisions.length > 1 ? `<div class="rq-chips">
+      <button type="button" class="rq-chip${division === null ? " active" : ""}" data-action="division" data-value="__all">Alle</button>
+      ${divisions.map(d => `<button type="button" class="rq-chip${division === d ? " active" : ""}" data-action="division" data-value="${escapeHtml(d)}">${escapeHtml(d || "Ohne Division")}</button>`).join("")}
+    </div>` : ""}
+    <h3>Gesamt</h3>
+    <table class="tm-table">
+      <thead><tr><th>#</th><th>Name</th><th>Punkte</th><th>%</th></tr></thead>
+      <tbody>${res.overall.map((o, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(o.shooter.name)}${o.done < tm.stages.length ? ` <span class="tm-dim">(${o.done}/${tm.stages.length})</span>` : ""}</td><td>${o.points.toFixed(2)}</td><td>${o.percent.toFixed(2)}</td></tr>`).join("")}</tbody>
+    </table>
+    ${res.stages.map(s => `
+      <h3>${escapeHtml(s.stage.name)} <span class="tm-dim">max. ${s.max}</span></h3>
+      ${s.entries.length ? `<div class="tm-table-wrap"><table class="tm-table">
+        <thead><tr><th>#</th><th>Name</th><th>Zeit</th><th>Pkt</th><th>HF</th><th>Stage-Pkt</th><th>%</th></tr></thead>
+        <tbody>${s.entries.map((e, i) => `<tr><td>${i + 1}</td><td>${escapeHtml(e.shooter.name)}<br><span class="tm-dim">${e.totals.a}A ${e.totals.c}C ${e.totals.d}D ${e.totals.m}M${e.totals.ns ? ` ${e.totals.ns}NS` : ""}${e.totals.proc ? ` ${e.totals.proc}P` : ""}</span></td><td>${e.score.dnf ? "DNF" : e.score.time.toFixed(2)}</td><td>${e.totals.points}</td><td>${e.totals.hf.toFixed(4)}</td><td>${e.stagePoints.toFixed(2)}</td><td>${e.percent.toFixed(2)}</td></tr>`).join("")}</tbody>
+      </table></div>` : `<p class="score-empty">Noch keine Ergebnisse.</p>`}`).join("")}
+    <div class="form-actions tm-actions">
+      <button type="button" class="save-btn" data-action="share">📤 Ergebnis teilen</button>
+      <button type="button" class="tool-btn" data-action="back-match">← Zurück zum Werten</button>
+    </div>
+    <p class="rq-setup-msg" id="tm-share-msg"></p>
+    ${shootersWithScores.length ? `<div class="tm-to-match">
+      <label class="form-field"><span>In meine Matches übernehmen (Match-Analyse)</span>
+        <select id="tm-me">${shootersWithScores.map(sh => `<option value="${escapeHtml(sh.id)}">${escapeHtml(sh.name)}</option>`).join("")}</select>
+      </label>
+      <button type="button" class="tool-btn" data-action="to-match">Übernehmen</button>
+    </div>` : ""}`;
+}
+
+// Gewählte Division in der Ergebnisansicht (null = alle Schützen gemeinsam)
+function tmActiveDivision(tm) {
+  const divisions = new Set(tm.shooters.map(s => s.division));
+  const d = tmState && tmState.division;
+  return divisions.size > 1 && typeof d === "string" && divisions.has(d) ? d : null;
+}
+
+async function shareTmResults(tm) {
+  const text = tmShareText(tm, tmActiveDivision(tm));
+  const msg = document.getElementById("tm-share-msg");
+  if (navigator.share) {
+    try { await navigator.share({ title: tm.name, text }); return; }
+    catch (e) { if (e && e.name === "AbortError") return; }
+  }
+  try {
+    if (navigator.clipboard) { await navigator.clipboard.writeText(text); if (msg) msg.textContent = "Ergebnis in die Zwischenablage kopiert."; return; }
+  } catch (e) { /* Kopieren nicht erlaubt */ }
+  if (msg) msg.textContent = "Teilen wird hier nicht unterstützt.";
+}
+
+function handleTmInput(e) {
+  const shooterRow = e.target.closest(".tm-setup-shooter");
+  if (shooterRow && e.target.dataset.key === "name") {
+    const known = tmKnownShooters().find(k => k.name.toLowerCase() === e.target.value.trim().toLowerCase());
+    if (known) {
+      shooterRow.querySelector('[data-key="division"]').value = known.division;
+      shooterRow.querySelector('[data-key="pf"]').value = known.major ? "major" : "minor";
+    }
+    return;
+  }
+  if (e.target.id === "tm-time" && tmState.draft) {
+    tmState.draft.time = Math.round(cleanNum(e.target.value.replace(",", "."), 0, 0, 999) * 100) / 100;
+    updateTmLive();
+  }
+}
+
+function handleTmClick(e) {
+  const btn = e.target.closest("[data-action]");
+  if (!btn) return;
+  const tm = tmCurrent();
+  const { action, id, value } = btn.dataset;
+  switch (action) {
+    case "new": tmGo("setup", { matchId: null, draft: null }); break;
+    case "open": {
+      const m = trainingMatches.find(x => x.id === id);
+      if (m) tmGo("match", { matchId: m.id, stageId: m.stages[0] && m.stages[0].id, draft: null, division: null });
+      break;
+    }
+    case "back-list": tmGo("list", { matchId: null, draft: null }); break;
+    case "back-match": tmGo("match", { draft: null }); break;
+    case "edit-setup": tmGo("setup", { draft: null }); break;
+    case "add-stage": {
+      const d = readTmSetup();
+      const last = d.stages[d.stages.length - 1];
+      d.stages.push({ name: `Stage ${d.stages.length + 1}`, paper: 0, hits: last ? last.hits : 2, steel: 0 });
+      tmState.draft = d; renderTmSetup(); break;
+    }
+    case "add-shooter": {
+      const d = readTmSetup();
+      d.shooters.push({ name: "", major: settings.powerFactor === "major", division: "" });
+      tmState.draft = d; renderTmSetup();
+      const inputs = document.querySelectorAll("#tm-setup-shooters [data-key=name]");
+      if (inputs.length) inputs[inputs.length - 1].focus();
+      break;
+    }
+    case "remove-stage": case "remove-shooter": {
+      const d = readTmSetup();
+      d[action === "remove-stage" ? "stages" : "shooters"].splice(Number(btn.dataset.index), 1);
+      tmState.draft = d; renderTmSetup(); break;
+    }
+    case "save-setup": saveTmSetup(); break;
+    case "delete-match":
+      if (tm && confirm(`„${tm.name}“ mit allen Ergebnissen löschen?`)) {
+        trainingMatches = trainingMatches.filter(m => m.id !== tm.id);
+        saveTrainingMatches();
+        tmGo("list", { matchId: null, draft: null });
+      }
+      break;
+    case "stage": tmGo("match", { stageId: id }); break;
+    case "score": tmGo("score", { shooterId: id, draft: null }); break;
+    case "tap": case "clear-row": {
+      const stage = tm.stages.find(s => s.id === tmState.stageId);
+      const steel = btn.dataset.steel === "1";
+      const row = tmState.draft[steel ? "steel" : "paper"][Number(btn.dataset.index)];
+      if (!row) break;
+      if (action === "tap") tmTapCell(row, btn.dataset.key, steel ? 1 : stage.hits);
+      else for (const [k] of TM_COLS) row[k] = 0;
+      renderTmScore(tm);
+      break;
+    }
+    case "proc":
+      tmState.draft.proc = Math.max(0, Math.min(50, tmState.draft.proc + Number(btn.dataset.delta)));
+      document.getElementById("tm-proc-val").textContent = tmState.draft.proc;
+      updateTmLive();
+      break;
+    case "dnf": tmState.draft.dnf = !tmState.draft.dnf; renderTmScore(tm); break;
+    case "save-score": saveTmScore(false); break;
+    case "save-next": saveTmScore(true); break;
+    case "delete-score":
+      if (confirm("Wertung dieses Schützen auf dieser Stage löschen?")) {
+        delete tm.scores[tmState.stageId + "|" + tmState.shooterId];
+        saveTrainingMatches();
+        tmGo("match", { draft: null });
+      }
+      break;
+    case "results": tmGo("results"); break;
+    case "division": tmState.division = value === "__all" ? null : value; renderTmResults(tm); break;
+    case "share": shareTmResults(tm); break;
+    case "to-match": {
+      const sel = document.getElementById("tm-me");
+      const m = sel && tmToMatch(tm, sel.value);
+      const msg = document.getElementById("tm-share-msg");
+      if (!m) break;
+      const idx = matches.findIndex(x => x.id === m.id);
+      if (idx >= 0 && !confirm("Dieses Trainings-Match ist für diesen Schützen schon in „Matches“. Überschreiben?")) break;
+      if (idx >= 0) matches[idx] = m; else matches.push(m);
+      saveMatches();
+      if (msg) msg.textContent = `In „Matches“ übernommen – dort siehst du die Punktverlust-Analyse.`;
+      break;
+    }
+  }
 }

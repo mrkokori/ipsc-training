@@ -1367,6 +1367,91 @@ async function testRulesQuiz() {
   ok($("#rules-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt das Quiz und hebt die Scroll-Sperre auf");
 }
 
+async function testTrainingMatch() {
+  section("Trainings-Match (Gruppenwertung)");
+  const { w, E, $, $$ } = boot({ builtins: false });
+  const tap = (row, key, cap) => E("tmTapCell")(row, key, cap);
+  let row = { a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 };
+  tap(row, "a", 2); tap(row, "a", 2);
+  ok(row.a === 2, "A zweimal antippen = 2 A");
+  tap(row, "c", 2);
+  ok(row.a === 1 && row.c === 1, "volles Ziel: C antippen verschiebt einen Treffer von A nach C");
+  tap(row, "c", 2); tap(row, "c", 2);
+  ok(row.a === 0 && row.c === 0, "volle Spalte springt beim nächsten Antippen auf 0");
+  tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2);
+  ok(row.ns === 0, "NS zählt bis 3 und dann wieder 0");
+
+  const tm = E("sanitizeTrainingMatch")({
+    name: '<img src=x onerror="window.pwned=9">', date: "2026-12-05",
+    stages: [{ id: "s1", name: "Stage 1", paper: 6, hits: 2, steel: 2 }, { id: "s2", name: "Stage 2", paper: 2, hits: 2, steel: 0 }],
+    shooters: [{ id: "p1", name: "Dominic", division: "Production" }, { id: "p2", name: "Max", major: true, division: "Open" }],
+    scores: {
+      "s1|p1": { time: 15.51, proc: 0, paper: [{ a: 2 }, { a: 2 }, { a: 2 }, { a: 2 }, { a: 2 }, { a: 1, c: 1 }], steel: [{ a: 1 }, { m: 1 }] },
+      "s1|p2": { time: 12, proc: 1, paper: [{ a: 2 }, { a: 2 }, { a: 2 }, { a: 2 }, { a: 2 }, { a: 2, c: 5 }], steel: [{ a: 1, c: 1 }, { a: 1 }] },
+      "s2|p1": { time: 3, paper: [{ a: 2 }, { a: 2 }] },
+      "s9|p1": { time: 1 }
+    }
+  });
+  ok(Object.keys(tm.scores).length === 3, "Wertungen unbekannter Stages werden verworfen");
+  ok(tm.scores["s1|p2"].paper[5].a + tm.scores["s1|p2"].paper[5].c === 2 && tm.scores["s1|p2"].steel[0].c === 0, "zu viele Treffer pro Ziel werden gekürzt, Stahl hat kein C/D");
+  const t1 = E("tmTotals")(tm.scores["s1|p1"], false);
+  ok(t1.points === 53 && t1.hf === 3.4172, "Minor: 11A 1C + 1 Stahl-Treffer, 1 Stahl-Miss = 53 Punkte, HF 3.4172");
+  const t2 = E("tmTotals")(tm.scores["s1|p2"], true);
+  ok(t2.points === 60 && t2.hf === 5, "Major mit Procedural = 60 Punkte, HF 5.0");
+  ok(E("tmMaxPoints")(tm.stages[0]) === 70 && E("tmMinRounds")(tm.stages[0]) === 14, "Stage 1: max. 70 Punkte, mind. 14 Schuss");
+
+  const res = E("tmResults")(tm);
+  ok(res.stages[0].entries[0].shooter.id === "p2" && res.stages[0].entries[0].stagePoints === 70, "bester HF bekommt die vollen Stagepunkte");
+  ok(Math.abs(res.stages[0].entries[1].stagePoints - 47.8408) < 0.001, "andere Schützen anteilig (3.4172/5 × 70)");
+  ok(res.overall[0].shooter.id === "p2" && res.overall[0].done === 1 && Math.abs(res.overall[1].points - 67.8408) < 0.001, "Gesamt = Summe der Stagepunkte (Max 70 aus einer Stage, Dominic 47.84 + 20)");
+  ok(E("tmResults")(tm, "Open").overall.length === 1, "Filter nach Division");
+  const text = E("tmShareText")(tm);
+  ok(text.includes("1. Dominic") && text.includes("HF 5.0000"), "Ergebnis als Text zum Teilen");
+
+  E("trainingMatches").push(tm);
+  E("saveTrainingMatches")();
+  E("openTrainingMatches")();
+  ok(!$("#tm-overlay").classList.contains("hidden"), "Trainings-Match öffnet sich");
+  ok(!$("[onerror]") && w.pwned === undefined, "Namen werden sicher angezeigt");
+  $('#tm-content [data-action="open"]').click();
+  $('#tm-content [data-action="stage"][data-id="s2"]').click();
+  $('#tm-content [data-action="score"][data-id="p2"]').click();
+  ok($$("#tm-content .tm-row").length === 2, "Wertungsmaske zeigt eine Zeile pro Ziel");
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  $('#tm-content .tm-cell[data-index="1"][data-key="c"]').click();
+  const time = $("#tm-time");
+  time.value = "4.00"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  w.confirmAnswer = true;
+  $('#tm-content [data-action="save-score"]').click();
+  const saved = E("tmCurrent")().scores["s2|p2"];
+  ok(saved && saved.time === 4 && saved.paper[1].c === 1 && saved.paper[1].m === 1, "fehlender Treffer wird nach Rückfrage als Miss gespeichert");
+  ok(JSON.parse(w.localStorage.getItem("ipscTrainingMatches"))[0].scores["s2|p2"], "Wertung wird lokal gespeichert");
+
+  $('#tm-content [data-action="results"]').click();
+  ok($$("#tm-content .tm-table").length === 3, "Ergebnis: Gesamt- und Stagetabellen");
+  $("#tm-me").value = "p1";
+  $('#tm-content [data-action="to-match"]').click();
+  const m = E("matches").find((x) => x.id === "match-" + tm.id + "-p1");
+  ok(m && m.stages.length === 2 && m.stages[0].winnerHF === 5 && m.stages[0].maxPoints === 70 && m.stages[0].alpha === 12, "eigenes Ergebnis landet in der Match-Analyse");
+
+  w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
+  ok($("#tm-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt den Dialog");
+
+  const n = E("trainingMatches").length;
+  const payload = { type: "ipsc-training-export", customDrills: [], editedBuiltins: {}, deletedBuiltinIds: [], trainingMatches: [{ ...tm, id: "other" }, tm] };
+  E("importFile")(new w.File([JSON.stringify(payload)], "e.json")); await sleep(50);
+  ok(E("trainingMatches").length === n + 1, "Import übernimmt neue Trainings-Matches ohne Duplikate");
+
+  E("openTrainingMatches")();
+  E("tmGo")("setup", { matchId: null, draft: null });
+  ok($$("#tm-known-shooters option").map((o) => o.value).join(",") === "Dominic,Max", "frühere Schützen werden als Namen vorgeschlagen");
+  const nameInput = $('#tm-setup-shooters [data-key="name"]');
+  nameInput.value = "max"; nameInput.dispatchEvent(new w.Event("input", { bubbles: true }));
+  const shRow = nameInput.closest(".tm-setup-shooter");
+  ok(shRow.querySelector('[data-key="division"]').value === "Open" && shRow.querySelector('[data-key="pf"]').value === "major", "bekannter Name übernimmt Division und Power Factor");
+}
+
 function testHtmlHardening() {
   section("HTML-Grundgerüst: CSP, Versionierung, Aufräumen");
   const html = read("index.html");
@@ -1397,7 +1482,7 @@ function testLicenseFiles() {
 }
 
 (async () => {
-  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
+  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
     try { await suite(); } catch (e) { failed++; console.log("  ✗ Testblock abgebrochen: " + (e && e.stack || e)); }
   }
   console.log(`\n${passed} bestanden, ${failed} fehlgeschlagen`);
