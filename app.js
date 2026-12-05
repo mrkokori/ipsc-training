@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.5";
+const APP_VERSION = "2026.12.05.6";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -7108,7 +7108,9 @@ function stRenderShooters() {
   box.innerHTML = `<div class="ps2">
     ${stHeader(stSession.stages[si].name, { back: "st-back-squads", pill: `${stScoredCount(si)}/${stSession.shooters.length}` })}
     ${stStageTabs(si, "st-stage-shooters")}
-    ${stSession.shooters.map((sh, hi) => {
+    ${stSquadCallHtml(si)}
+    ${stOrder(si).map(hi => {
+      const sh = stSession.shooters[hi];
       const e = stSession.entries[si + "|" + hi];
       const st = stSession.stages[si];
       const sc = e ? stScore(e, sh.major, st) : null;
@@ -7120,7 +7122,7 @@ function stRenderShooters() {
         <span class="ps2-item-sub ps2-item-row">${status}</span>
       </button>`;
     }).join("")}
-    <p class="ps2-hint">Tipp: Antippen startet die Wertung. Ist ein Schütze schon gewertet, siehst du dort die Auswertung.</p>
+    <p class="ps2-hint">Tipp: Die Reihenfolge wechselt pro Stage (der Erste rückt ans Ende). Antippen startet die Wertung, bei gewerteten Schützen siehst du die Auswertung.</p>
   </div>`;
 }
 
@@ -7309,10 +7311,11 @@ function stRenderResult() {
     ${stHeader("", { back: "st-back-shooters" })}
     <div class="st-result ${ok ? "ok" : "bad"}">
       <div class="st-result-big">${ok ? "✓ Fehlerfrei gewertet" : `✗ ${e.result.errors.length} Fehler`}</div>
-      <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name} · ${e.result.secs ? `${e.result.secs} s für die Wertung` : ""}</div>
+      <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name}${e.result.secs ? ` · ${e.result.secs} s für die Wertung` : ""}</div>
     </div>
     ${ok ? "" : `<ul class="st-errors">${e.result.errors.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`}
     <p class="ps2-hint">Richtige Wertung: ${truth.dq ? `DQ – ${escapeHtml(truth.dqRule ? stDqLabel(truth.dqRule) : truth.dqReason)}` : `${truth.time.toFixed(2)} s, ${sc.points} Punkte, HF ${sc.hf.toFixed(4)}`}${stStats.streak > 1 ? ` · Serie: ${stStats.streak} fehlerfrei in Folge` : ""}</p>
+    ${stSquadCallHtml(stState.stage)}
     <div class="ps2-bottom ps2-bottom-2">
       <button type="button" class="ps2-btn ps2-grey" data-action="st-back-shooters">Schützenliste</button>
       ${next ? `<button type="button" class="ps2-btn ps2-blue" data-action="st-next" data-stage="${next[0]}" data-index="${next[1]}">Nächster Schütze ›</button>`
@@ -7321,9 +7324,51 @@ function stRenderResult() {
   </div>`;
 }
 
+// Schussreihenfolge je Stage wie bei der IROA-Rotation: pro Stage rückt der erste
+// Schütze ans Ende der Liste (Stage 1: A B C, Stage 2: B C A).
+function stOrder(si) {
+  const n = stSession.shooters.length, idx = Array.from({ length: n }, (_, i) => i);
+  const k = n ? si % n : 0;
+  return idx.slice(k).concat(idx.slice(0, k));
+}
+
+// Ansage des Scorers: wer schießt, wer ist „on deck“, wer „in the hole“
+function stSquadCall(si) {
+  const open = stOrder(si).filter(hi => !stSession.entries[si + "|" + hi]);
+  if (!open.length) return null;
+  const name = (hi) => { const sh = stSession.shooters[hi]; return `${sh.first} ${sh.last}`; };
+  const parts = [`${name(open[0])} is the shooter.`];
+  if (open[1] !== undefined) parts.push(`${name(open[1])} is on deck.`);
+  if (open[2] !== undefined) parts.push(`${name(open[2])} is in the hole.`);
+  return { text: parts.join(" "), shooter: open[0] };
+}
+
+function stSquadCallHtml(si) {
+  const call = stSquadCall(si);
+  if (!call) return `<div class="st-squadcall"><div class="st-squadcall-label">📣 Scorer</div><div>${escapeHtml(stSession.stages[si].name)} ist fertig gewertet${si < stSession.stages.length - 1 ? " – weiter zur nächsten Stage" : ""}.</div></div>`;
+  const hidden = stStats.level !== "lernen" && !stState.callShown;
+  return `<div class="st-squadcall">
+    <div class="st-squadcall-label">📣 Jetzt ansagen: Wer schießt, wer ist als Nächster dran, wer danach?</div>
+    ${hidden ? `<button type="button" class="ps2-btn ps2-grey st-squadcall-btn" data-action="st-call-show">Ansage prüfen</button>`
+      : `<div class="st-squadcall-text" lang="en">„${escapeHtml(call.text)}“</div>`}
+    <button type="button" class="ps2-link" data-action="st-call-speak">🔊 vorlesen</button>
+  </div>`;
+}
+
+function stSpeakSquad(si) {
+  const call = stSquadCall(si);
+  if (!call || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(call.text);
+    u.lang = "en-US";
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* Sprachausgabe nicht verfügbar */ }
+}
+
 function stNextOpen() {
   const order = [];
-  stSession.stages.forEach((_, si) => stSession.shooters.forEach((_, hi) => order.push([si, hi])));
+  stSession.stages.forEach((_, si) => stOrder(si).forEach(hi => order.push([si, hi])));
   const cur = order.findIndex(([si, hi]) => si === stState.stage && hi === stState.shooter);
   return order.slice(cur + 1).concat(order.slice(0, cur)).find(([si, hi]) => !stSession.entries[si + "|" + hi]) || null;
 }
@@ -7418,7 +7463,7 @@ function handleStClick(e) {
       stSession = stNewSession(); saveStSession(); stGo("stages", { draft: null }); break;
     case "st-enter": stGo("stages"); break;
     case "st-stage": stGo("squads", { stage: idx }); break;
-    case "st-stage-shooters": stGo("shooters", { stage: idx }); break;
+    case "st-stage-shooters": stGo("shooters", { stage: idx, callShown: false }); break;
     case "st-squad": stGo("shooters"); break;
     case "st-back-squads": stGo("squads"); break;
     case "st-back-shooters":
@@ -7429,7 +7474,7 @@ function handleStClick(e) {
       const si = a === "st-next" ? Number(btn.dataset.stage) : stState.stage;
       const done = stSession.entries[si + "|" + idx];
       if (done) stGo("result", { stage: si, shooter: idx });
-      else stGo("score", { stage: si, shooter: idx, draft: null, callIdx: null, calls: null, startedAt: null });
+      else stGo("score", { stage: si, shooter: idx, draft: null, callIdx: null, calls: null, startedAt: null, callShown: false });
       break;
     }
     case "st-start": {
@@ -7480,6 +7525,8 @@ function handleStClick(e) {
       break;
     }
     case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-call-show": stState.callShown = true; renderSt(); break;
+    case "st-call-speak": stSpeakSquad(stState.stage); break;
     case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
     case "st-back-review": stGo("review"); break;
     case "st-sign-clear": {
@@ -7493,7 +7540,7 @@ function handleStClick(e) {
       stState.draft.signed[stState.signWho] = true;
       stGo("review");
       break;
-    case "st-approve": stApprove(); break;
+    case "st-approve": stState.callShown = false; stApprove(); break;
     case "st-reset":
       if (confirm("Die gesamte Scorer-Statistik löschen?")) {
         stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice }; saveStStats(); stRenderStats();

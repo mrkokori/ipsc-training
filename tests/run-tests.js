@@ -1596,6 +1596,21 @@ async function testScorerTrainer() {
   $('#st-content [data-action="st-approve"]').click();
   ok($("#st-content .st-result.ok"), "DQ mit richtigem Grund wird als fehlerfrei gewertet");
 
+  // Schussreihenfolge und Scorer-Ansage
+  E('stSession.shooters = [{first:"Thomas",last:"Huber",div:"P",major:false,cat:""},{first:"Julia",last:"Moser",div:"O",major:true,cat:""},{first:"Peter",last:"Lang",div:"S",major:false,cat:""}]; stSession.entries = {};');
+  ok(E("stOrder")(0).join() === "0,1,2" && E("stOrder")(1).join() === "1,2,0", "Reihenfolge rotiert pro Stage (IROA)");
+  ok(E("stSquadCall")(0).text === "Thomas Huber is the shooter. Julia Moser is on deck. Peter Lang is in the hole.", "Ansage: shooter, on deck, in the hole");
+  E('stSession.entries["0|0"] = { dq: false, rows: [] };');
+  ok(E("stSquadCall")(0).text === "Julia Moser is the shooter. Peter Lang is on deck.", "nach dem Werten rückt die Reihenfolge nach");
+  ok(E("stSquadCall")(1).text.startsWith("Julia Moser is the shooter."), "Stage 2 beginnt mit dem Zweiten");
+  E("stGo")("shooters", { stage: 1 });
+  ok($("#st-content .st-squadcall-text") && $$("#st-content .ps2-item-title")[0].textContent.includes("Moser"), "Schützenliste in Schussreihenfolge mit Ansage (Stufe Lernen)");
+  E('stStats.level = "match"'); E("stGo")("shooters", { stage: 1, callShown: false });
+  ok(!$("#st-content .st-squadcall-text") && $('#st-content [data-action="st-call-show"]'), "Stufe Match: Ansage erst nach „Ansage prüfen“");
+  $('#st-content [data-action="st-call-show"]').click();
+  ok($("#st-content .st-squadcall-text"), "Ansage wird aufgedeckt");
+  E('stStats.level = "lernen"');
+
   w.localStorage.setItem("ipscScorerSession", '{"stages":[{"type":"x","targets":[{"kind":"<img src=x onerror=window.pwned=7>","label":"<b>"}]}],"shooters":[{"last":"<img src=x onerror=window.pwned=8>","first":"x"}],"truth":{}}');
   const clean = E("sanitizeStSession")(JSON.parse(w.localStorage.getItem("ipscScorerSession")));
   ok(clean && clean.stages[0].type === "short" && clean.stages[0].targets[0].kind === "paper", "gespeichertes Übungsmatch wird geprüft");
