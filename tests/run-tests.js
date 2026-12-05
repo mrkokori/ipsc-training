@@ -1678,6 +1678,7 @@ function testHtmlHardening() {
   ok(new RegExp(`<script src="data/rules-quiz\\.js\\?v=${v}">`).test(html), "data/rules-quiz.js wird mit Versionsnummer geladen");
 
   ok(fs.existsSync(path.join(ROOT, ".github/workflows/tests.yml")), "Test-Workflow für GitHub Actions ist vorhanden");
+  ok(/\ninit\(\);\s*$/.test(read("app.js")) && (read("app.js").match(/^init\(\);/gm) || []).length === 1, "init() wird als letzte Zeile von app.js aufgerufen (keine Konstanten nach dem Start)");
   ok(!fs.existsSync(path.join(ROOT, "Tests")), "alter, doppelter Tests-Ordner ist entfernt");
   ok(!fs.existsSync(path.join(ROOT, "artifact-index.html")), "artifact-index.html ist entfernt");
 }

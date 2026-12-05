@@ -308,7 +308,7 @@ const MATCH_ADVICE = {
   speed: { text: "Deine Treffer sind gut, verloren geht vor allem Zeit: Ziehen, Zielwechsel und Positionswechsel beschleunigen.", drills: ["std-draw-first-shot", "std-wide-transitions", "std-box-to-box", "std-shot-reload-shot"] }
 };
 
-init();
+// init() steht ganz unten in der Datei (siehe Ende), damit beim Start alle Konstanten definiert sind.
 
 async function init() {
   customDrills = sanitizeStoredCustomDrills(loadJSON(CUSTOM_STORAGE_KEY, []));
@@ -7589,3 +7589,6 @@ function handleStClick(e) {
       break;
   }
 }
+
+// App starten – bewusst als letzte Zeile, damit alle Konstanten und Variablen oben schon definiert sind
+init();
