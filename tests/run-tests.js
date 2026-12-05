@@ -1456,6 +1456,8 @@ async function testTrainingMatch() {
   ok(time.value === "15,51" && E("tmState").draft.time === 15.51, "Zeit ohne Komma: 1551 wird zu 15,51");
   time.value = "15,5"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
   ok(time.value === "1,55", "Löschen der letzten Ziffer verschiebt das Komma (15,5 → 1,55)");
+  time.value = "81,55"; time.dispatchEvent(new w.InputEvent("input", { bubbles: true, inputType: "insertText", data: "8" }));
+  ok(time.value === "15,58", "Trainings-Match: Ziffer bei Cursor vorne wird trotzdem hinten angehängt");
   time.value = "0400"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
   ok(time.value === "4,00" && E("tmState").draft.time === 4, "0400 wird zu 4,00");
   w.confirmAnswer = true;
@@ -1563,6 +1565,14 @@ async function testScorerTrainer() {
   $('#st-content [data-action="st-call-next"]').click();
   ok($("#st-content .st-call-say").textContent.includes("No-Shoot"), "No-Shoot wird angesagt");
   const time = $("#st-time");
+  ok(time.value === "" && time.placeholder === "0.00", "Zeitfeld startet leer (kein 0.00, in das man hineintippt)");
+  const typeAt = (val, ch) => { time.value = val; time.dispatchEvent(new w.InputEvent("input", { bubbles: true, inputType: "insertText", data: ch })); };
+  typeAt("7", "7"); typeAt("50.07", "5"); typeAt("10.75", "1");
+  ok(time.value === "7.51" && E("stState").draft.time === 7.51, "Ziffern landen immer hinten, auch wenn der Cursor vorne steht (751 → 7.51, nicht 70.51)");
+  time.value = "7.5"; time.dispatchEvent(new w.InputEvent("input", { bubbles: true, inputType: "deleteContentBackward" }));
+  ok(time.value === "0.75", "Löschen entfernt die letzte Ziffer");
+  typeAt("3", "3");
+  ok(time.value === "0.03", "Markierten Inhalt überschreiben beginnt neu");
   time.value = "631"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
   ok(time.value === "6.31", "Zeit ohne Punkt eintippen: 631 = 6.31");
   const tap = (i, k) => $(`#st-content .ps2-cell[data-index="${i}"][data-key="${k}"]`).click();
