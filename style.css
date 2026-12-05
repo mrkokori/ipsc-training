@@ -1997,3 +1997,15 @@ body.stage-editor-open { overflow: hidden; }
 .ps2-mark { flex-basis: 100%; font-size: 0.85rem; }
 .ps2-mark.ok { color: #1d7a2c; }
 .ps2-mark.bad { color: #c0392b; }
+.ps2-dq { color: #e8775a; }
+.ps2-dq-head { display: flex; flex-direction: column; border-bottom: 1px solid #999; padding: 12px 0 8px; margin-top: 8px; }
+.ps2-dq-head span { color: var(--ps2-sub); font-size: 0.95rem; }
+.ps2-dq-head b { font-size: 1.4rem; font-weight: 500; }
+.ps2-dq-list { display: flex; flex-direction: column; }
+.ps2-check { display: flex; align-items: center; gap: 16px; padding: 12px 4px; font-size: 1.1rem; color: #111; cursor: pointer; }
+.ps2-check input { width: 26px; height: 26px; flex: none; accent-color: var(--ps2-blue); }
+.ps2-bottom-dq { grid-template-columns: 1.5fr 1.2fr 1.1fr; }
+
+.st-panel { color-scheme: light; }
+.ps2-review td[colspan] { text-align: left; }
+.ps2-review td.ps2-dq-rule { padding-left: 28px; }
