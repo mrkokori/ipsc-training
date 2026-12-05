@@ -1520,6 +1520,9 @@ async function testScorerTrainer() {
     if (!okStages || s.shooters.length < 1 || s.shooters.length > 3) { ok(false, "Zufallsmatch hält die Grenzen ein"); break; }
     if (i === 29) ok(true, "Zufallsmatch: 2 Stages, Schusszahl passt zu Short/Medium/Long Course, Stahl als eine Zeile oben, 1–3 Schützen");
   }
+  const many = Array.from({ length: 40 }, () => E("stGenStage")(0)).flatMap((st) => st.targets);
+  ok(many.filter((x) => x.kind === "paper").every((x) => x.ttype && (x.npm === ["Swinger", "Drop Turner", "Mover"].includes(x.ttype))), "Zielarten: bewegliche Ziele (Swinger, Drop Turner, Mover) erlauben NPM, Target/Mini-Target nicht");
+  ok(E("stSteelDesc")({ count: 3, poppers: 2 }) === "2 Popper, 1 Plate", "Stahl wird als Popper und Plates beschrieben");
   const sigs = ["AA", "CC", "DD", "AC", "CD", "AD", "AM", "CM", "DM", "MM", "A", "C", "D", "M"];
   ok(sigs.every((sig) => E("stSignFrames")(sig, "l").length > 0), "für jede Trefferkombination gibt es ein Handzeichen");
   ok(E("stSignFrames")("MM", "r").length === 3, "Double Mike: Faust, auf, wieder zu");
@@ -1548,7 +1551,11 @@ async function testScorerTrainer() {
   $('#st-content [data-action="st-shooter"][data-index="0"]').click();
   ok($("#st-content .st-start"), "Wertung beginnt mit Start");
   $('#st-content [data-action="st-start"]').click();
-  ok($("#st-content .st-lcd").textContent === "6.31", "RO sagt zuerst die Zeit an");
+  ok($("#st-content .st-call-cmd").textContent.includes("Load and make ready"), "RO beginnt mit den offiziellen Range-Befehlen");
+  const cmdTexts = [];
+  for (let k = 0; k < 7; k++) { cmdTexts.push($("#st-content .st-call").textContent); $('#st-content [data-action="st-call-next"]').click(); }
+  ok(cmdTexts.join("|").includes("Stand by") && cmdTexts.join("|").includes("BEEP") && cmdTexts.join("|").includes("Range is clear"), "Ablauf: Load and make ready … Stand by, Startsignal … Range is clear");
+  ok($("#st-content .st-lcd").textContent === "6.31", "danach sagt der RO die Zeit an");
   $('#st-content [data-action="st-call-next"]').click();
   ok($("#st-content .st-call svg.st-steel") && $("#st-content .st-call svg.st-steel").getAttribute("aria-label").includes("1 von 2"), "Stahl: gefallene und stehende Ziele werden gezeigt");
   $('#st-content [data-action="st-call-next"]').click();
@@ -1599,7 +1606,9 @@ async function testScorerTrainer() {
   E('stSession.entries = {}; stSession.truth["0|0"] = ' + JSON.stringify({ ...truth, dq: true, dqRule: "10.4.3", dqReason: "Beim Magazinwechsel löst sich ein Schuss.", time: 0, proc: 0, rows: [row(), row(), row()] }) + ';');
   E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
   $('#st-content [data-action="st-start"]').click();
-  ok($("#st-content .st-call-dq") && $("#st-content .st-call-say").textContent.includes("Magazinwechsel"), "RO beschreibt die DQ-Situation");
+  ok($("#st-content .st-skip"), "Befehle lassen sich überspringen");
+  $('#st-content .st-skip').click();
+  ok($("#st-content .st-call-dq") && $("#st-content .st-call-say").textContent.includes("Magazinwechsel"), "RO beschreibt die DQ-Situation (nach Stand by und Startsignal)");
   w.confirmAnswer = true;
   $('#st-content [data-action="st-dq"]').click();
   ok(w.lastConfirm.includes("Match Disqualification") && $("#st-content .ps2-dq") && $$("#st-content .ps2-check").length === 26, "DQ: Rückfrage, (DQ) beim Namen und Regelliste zum Ankreuzen");
