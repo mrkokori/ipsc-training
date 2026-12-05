@@ -1421,7 +1421,12 @@ async function testTrainingMatch() {
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
   $('#tm-content .tm-cell[data-index="1"][data-key="c"]').click();
   const time = $("#tm-time");
-  time.value = "4.00"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  time.value = "1551"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "15,51" && E("tmState").draft.time === 15.51, "Zeit ohne Komma: 1551 wird zu 15,51");
+  time.value = "15,5"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "1,55", "Löschen der letzten Ziffer verschiebt das Komma (15,5 → 1,55)");
+  time.value = "0400"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "4,00" && E("tmState").draft.time === 4, "0400 wird zu 4,00");
   w.confirmAnswer = true;
   $('#tm-content [data-action="save-score"]').click();
   const saved = E("tmCurrent")().scores["s2|p2"];

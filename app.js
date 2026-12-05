@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.1";
+const APP_VERSION = "2026.12.05.2";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -6252,7 +6252,7 @@ function renderTmScore(tm) {
     <h2 class="tm-score-title">${escapeHtml(sh.name)} <span class="tm-dim">(${sh.major ? "Major" : "Minor"}${sh.division ? "/" + escapeHtml(sh.division) : ""})</span></h2>
     <p class="tm-stage-name">${escapeHtml(stage.name)}</p>
     <div class="tm-topline">
-      <label class="score-field tm-time"><span>Zeit (s)</span><input type="number" id="tm-time" min="0" max="999" step="0.01" inputmode="decimal" value="${score.time || ""}" placeholder="0.00"${score.dnf ? " disabled" : ""}></label>
+      <label class="score-field tm-time"><span>Zeit (s)</span><input type="text" id="tm-time" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" value="${score.time ? tmFormatTime(score.time) : ""}" placeholder="z.B. 1551 = 15,51"${score.dnf ? " disabled" : ""}></label>
       <div class="score-field tm-proc"><span>Procedurals</span>
         <div class="tm-stepper">
           <button type="button" class="tool-btn" data-action="proc" data-delta="-1" aria-label="Procedural weniger">−</button>
@@ -6278,6 +6278,8 @@ function renderTmScore(tm) {
     </div>`;
   updateTmLive();
 }
+
+function tmFormatTime(t) { return t.toFixed(2).replace(".", ","); }
 
 function updateTmLive() {
   const tm = tmCurrent();
@@ -6384,7 +6386,12 @@ function handleTmInput(e) {
     return;
   }
   if (e.target.id === "tm-time" && tmState.draft) {
-    tmState.draft.time = Math.round(cleanNum(e.target.value.replace(",", "."), 0, 0, 999) * 100) / 100;
+    // Zeit wie an der Kassa eintippen: nur Ziffern, das Komma setzt die App
+    // selbst vor die letzten zwei Stellen (1551 → 15,51 / 0800 → 8,00).
+    const digits = e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 5);
+    tmState.draft.time = digits ? Number(digits) / 100 : 0;
+    e.target.value = digits ? tmFormatTime(tmState.draft.time) : "";
+    try { e.target.setSelectionRange(e.target.value.length, e.target.value.length); } catch (err) { /* nicht unterstützt */ }
     updateTmLive();
   }
 }
