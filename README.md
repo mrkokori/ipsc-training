@@ -16,6 +16,7 @@ Eine Web-App für IPSC-Schützen: Übungen finden, Aufbau ansehen, mit Par-Timer
 - **Stagebriefing** über jeder Skizze: Papierziele, Popper, Plates, Mindestschusszahl, Kursart (Short/Medium/Long Course) und nötige Magazinwechsel
 - **Schussplan** direkt in der Skizze: Reihenfolge der Ziele und Magazinwechsel, mit Warnung, wenn ein Magazin nicht reicht
 - **Match-Analyse:** Stage-Ergebnisse eintragen, Punktverlust nach C, D, Miss, No-Shoot und Procedural, Prozent vom Stagesieger und passende Übungsempfehlungen
+- **Trainings-Match** für die Gruppe: Stages mit Anzahl Papier- und Stahlzielen anlegen, Schützen eintragen (nur Namen, die anderen brauchen die App nicht; frühere Schützen werden samt Division und Power Factor vorgeschlagen) und wie in PractiScore Zeit, A/C/D/M/NS/NPM pro Ziel und Procedurals antippen. Die App rechnet Punkte, Hit-Factor und Stagepunkte (bester HF = volle Punkte), zeigt die Rangliste gesamt und pro Stage, optional nach Division, teilt das Ergebnis als Text (z.B. in die WhatsApp-Gruppe) und übernimmt das eigene Ergebnis in die Match-Analyse
 - **Trainingspläne:** drei Vorlagen (Trockentraining, Match-Vorbereitung, Scharfschießen) und eigene Pläne mit Fortschritt
 - **Schusserkennung per Mikrofon (Beta)** im Par-Timer: erster Schuss, Splits und Zeit direkt ins Ergebnis übernehmen – die Audiodaten bleiben auf dem Gerät
 - **Trainingstagebuch** mit Scharf- und Trockentraining, Munitionsverbrauch pro Monat und Jahr
