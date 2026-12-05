@@ -34,9 +34,12 @@ let rqRun = null; // laufende Runde
 const TRAINING_MATCHES_KEY = "ipscTrainingMatches";
 const TM_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
 const TM_HIT_KEYS = ["a", "c", "d", "m"];
-const TM_EXTRA_MAX = 3; // NS/NPM pro Ziel: Antippen zählt 0 → 1 → 2 → 3 → 0
+const TM_EXTRA_MAX = 3; // NS/NPM pro Ziel: höchstens 3
 let trainingMatches = [];
 let tmState = null; // { view, matchId, stageId, shooterId, draft, division }
+const TM_HOLD_MS = 500;
+let tmHoldTimer = null;
+let tmSuppressClick = false; // Klick nach dem Gedrückthalten ignorieren
 
 // Einstellungen
 const TIMER_DELAYS = { "2-4": "zufällig 2–4 s", "1-3": "zufällig 1–3 s", "3-3": "fest 3 s" };
@@ -5935,23 +5938,24 @@ function tmMissingHits(score, stage) {
   return missing(score.paper, stage.hits) + missing(score.steel, 1);
 }
 
-// Antippen einer Zelle wie in PractiScore: Wert zählt hoch, bis das Ziel voll ist.
-// Ist das Ziel voll, wandert ein Treffer aus einer anderen Spalte hierher; ist die
-// Spalte selbst voll, springt sie auf 0 zurück.
+// Antippen zählt nur hoch, solange das Ziel noch Treffer offen hat (NS/NPM bis 3).
+// Verringern oder Leeren geht nur durch Gedrückthalten, damit am Stand kein Score
+// versehentlich verloren geht. Rückgabe: ob sich etwas geändert hat.
 function tmTapCell(row, key, cap) {
   if (!TM_HIT_KEYS.includes(key)) {
-    row[key] = row[key] >= TM_EXTRA_MAX ? 0 : row[key] + 1;
-    return row;
+    if (row[key] >= TM_EXTRA_MAX) return false;
+    row[key]++;
+    return true;
   }
-  if (row[key] >= cap) { row[key] = 0; return row; }
-  const total = TM_HIT_KEYS.reduce((n, k) => n + row[k], 0);
-  if (total >= cap) {
-    const from = TM_HIT_KEYS.find(k => k !== key && row[k] > 0);
-    if (from) row[from]--;
-    else { row[key] = 0; return row; }
-  }
+  if (TM_HIT_KEYS.reduce((n, k) => n + row[k], 0) >= cap) return false;
   row[key]++;
-  return row;
+  return true;
+}
+
+function tmHoldCell(row, key) {
+  if (!(row[key] > 0)) return false;
+  row[key]--;
+  return true;
 }
 
 // Rangliste: pro Stage bekommt der beste Hit-Factor die vollen Stagepunkte,
@@ -6033,6 +6037,50 @@ function initTrainingMatches() {
   const box = document.getElementById("tm-content");
   box.addEventListener("click", handleTmClick);
   box.addEventListener("input", handleTmInput);
+  // Gedrückthalten (0,5 s): Zelle −1, Zielnummer = Ziel leeren
+  const cancelHold = () => {
+    clearTimeout(tmHoldTimer); tmHoldTimer = null;
+    box.querySelectorAll(".holding").forEach(el => el.classList.remove("holding"));
+  };
+  box.addEventListener("pointerdown", (e) => {
+    tmSuppressClick = false;
+    const btn = e.target.closest(".tm-cell[data-action=tap], .tm-rowlabel");
+    if (!btn) return;
+    cancelHold();
+    btn.classList.add("holding");
+    tmHoldTimer = setTimeout(() => {
+      tmHoldTimer = null;
+      tmSuppressClick = true;
+      tmLongPress(btn);
+    }, TM_HOLD_MS);
+  });
+  for (const ev of ["pointerup", "pointercancel", "pointerout"]) box.addEventListener(ev, cancelHold);
+  box.addEventListener("contextmenu", (e) => { if (e.target.closest(".tm-cell, .tm-rowlabel")) e.preventDefault(); });
+}
+
+function tmLongPress(btn) {
+  const tm = tmCurrent();
+  if (!tm || !tmState.draft) return;
+  const steel = btn.dataset.steel === "1";
+  const row = tmState.draft[steel ? "steel" : "paper"][Number(btn.dataset.index)];
+  if (!row) return;
+  let changed;
+  if (btn.classList.contains("tm-rowlabel")) {
+    changed = TM_COLS.some(([k]) => row[k] > 0);
+    for (const [k] of TM_COLS) row[k] = 0;
+  } else {
+    changed = tmHoldCell(row, btn.dataset.key);
+  }
+  if (!changed) return;
+  try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) { /* kein Vibrieren */ }
+  renderTmScore(tm);
+}
+
+function tmFlashHint(btn, text) {
+  const hint = document.getElementById("tm-hint");
+  if (hint) { hint.textContent = text; hint.classList.add("warn"); }
+  btn.classList.add("tm-blocked");
+  setTimeout(() => btn.classList.remove("tm-blocked"), 400);
 }
 
 function openTrainingMatches() {
@@ -6240,7 +6288,7 @@ function renderTmScore(tm) {
     const cap = steel ? 1 : stage.hits;
     const full = TM_HIT_KEYS.reduce((n, k) => n + row[k], 0) >= cap;
     return `<tr class="tm-row${full ? " done" : ""}">
-      <th scope="row"><button type="button" class="tm-rowlabel" data-action="clear-row" data-steel="${steel ? 1 : 0}" data-index="${i}" aria-label="Ziel ${steel ? "S" : "T"}${i + 1} leeren">${steel ? "S" : "T"}${i + 1}</button></th>
+      <th scope="row"><button type="button" class="tm-rowlabel" data-action="clear-row" data-steel="${steel ? 1 : 0}" data-index="${i}" aria-label="Ziel ${steel ? "S" : "T"}${i + 1} – gedrückt halten zum Leeren">${steel ? "S" : "T"}${i + 1}</button></th>
       ${TM_COLS.map(([k, label]) => {
         if (steel && (k === "c" || k === "d")) return `<td><span class="tm-cell tm-cell-off"></span></td>`;
         const shown = steel && k === "a" ? "Hit" : label;
@@ -6268,6 +6316,7 @@ function renderTmScore(tm) {
         ${score.steel.map((r, i) => rowHtml(r, i, true)).join("")}
       </tbody>
     </table>
+    <p class="tm-hint" id="tm-hint">Antippen = +1 · gedrückt halten = −1 · Zielnummer gedrückt halten = Ziel leeren</p>
     <p class="tm-live" id="tm-live"></p>
     <div class="form-actions tm-actions">
       <button type="button" class="tool-btn${score.dnf ? " active" : ""}" data-action="dnf">DNF/0</button>
@@ -6441,13 +6490,16 @@ function handleTmClick(e) {
     case "stage": tmGo("match", { stageId: id }); break;
     case "score": tmGo("score", { shooterId: id, draft: null }); break;
     case "tap": case "clear-row": {
+      if (tmSuppressClick) { tmSuppressClick = false; break; }
+      if (action === "clear-row") { tmFlashHint(btn, "Zum Leeren des Ziels die Zielnummer gedrückt halten."); break; }
       const stage = tm.stages.find(s => s.id === tmState.stageId);
       const steel = btn.dataset.steel === "1";
       const row = tmState.draft[steel ? "steel" : "paper"][Number(btn.dataset.index)];
       if (!row) break;
-      if (action === "tap") tmTapCell(row, btn.dataset.key, steel ? 1 : stage.hits);
-      else for (const [k] of TM_COLS) row[k] = 0;
-      renderTmScore(tm);
+      if (tmTapCell(row, btn.dataset.key, steel ? 1 : stage.hits)) renderTmScore(tm);
+      else tmFlashHint(btn, TM_HIT_KEYS.includes(btn.dataset.key)
+        ? "Ziel ist voll – zum Ändern eine Zelle gedrückt halten (−1)."
+        : "Maximal 3 – zum Verringern gedrückt halten.");
       break;
     }
     case "proc":
