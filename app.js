@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.2";
+const APP_VERSION = "2026.12.05.3";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -5939,7 +5939,7 @@ function tmMissingHits(score, stage) {
 }
 
 // Antippen zählt nur hoch, solange das Ziel noch Treffer offen hat (NS/NPM bis 3).
-// Verringern oder Leeren geht nur durch Gedrückthalten, damit am Stand kein Score
+// Leeren geht nur durch Gedrückthalten, damit am Stand kein Score
 // versehentlich verloren geht. Rückgabe: ob sich etwas geändert hat.
 function tmTapCell(row, key, cap) {
   if (!TM_HIT_KEYS.includes(key)) {
@@ -5952,9 +5952,10 @@ function tmTapCell(row, key, cap) {
   return true;
 }
 
+// Gedrückthalten leert die Zelle komplett (wie in PractiScore 2)
 function tmHoldCell(row, key) {
   if (!(row[key] > 0)) return false;
-  row[key]--;
+  row[key] = 0;
   return true;
 }
 
@@ -6037,7 +6038,7 @@ function initTrainingMatches() {
   const box = document.getElementById("tm-content");
   box.addEventListener("click", handleTmClick);
   box.addEventListener("input", handleTmInput);
-  // Gedrückthalten (0,5 s): Zelle −1, Zielnummer = Ziel leeren
+  // Gedrückthalten (0,5 s): Zelle leeren, Zielnummer = ganzes Ziel leeren
   const cancelHold = () => {
     clearTimeout(tmHoldTimer); tmHoldTimer = null;
     box.querySelectorAll(".holding").forEach(el => el.classList.remove("holding"));
@@ -6316,7 +6317,7 @@ function renderTmScore(tm) {
         ${score.steel.map((r, i) => rowHtml(r, i, true)).join("")}
       </tbody>
     </table>
-    <p class="tm-hint" id="tm-hint">Antippen = +1 · gedrückt halten = −1 · Zielnummer gedrückt halten = Ziel leeren</p>
+    <p class="tm-hint" id="tm-hint">Antippen = +1 · gedrückt halten = Feld löschen · Zielnummer gedrückt halten = Ziel leeren</p>
     <p class="tm-live" id="tm-live"></p>
     <div class="form-actions tm-actions">
       <button type="button" class="tool-btn${score.dnf ? " active" : ""}" data-action="dnf">DNF/0</button>
@@ -6498,8 +6499,8 @@ function handleTmClick(e) {
       if (!row) break;
       if (tmTapCell(row, btn.dataset.key, steel ? 1 : stage.hits)) renderTmScore(tm);
       else tmFlashHint(btn, TM_HIT_KEYS.includes(btn.dataset.key)
-        ? "Ziel ist voll – zum Ändern eine Zelle gedrückt halten (−1)."
-        : "Maximal 3 – zum Verringern gedrückt halten.");
+        ? "Ziel ist voll – zum Ändern ein Feld gedrückt halten (löscht es)."
+        : "Maximal 3 – zum Löschen gedrückt halten.");
       break;
     }
     case "proc":

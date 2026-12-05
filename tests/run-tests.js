@@ -1375,9 +1375,9 @@ async function testTrainingMatch() {
   tap(row, "a", 2); tap(row, "a", 2);
   ok(row.a === 2, "A zweimal antippen = 2 A");
   ok(tap(row, "a", 2) === false && tap(row, "c", 2) === false && row.a === 2 && row.c === 0, "volles Ziel: weiteres Antippen ändert nichts (kein versehentliches Löschen)");
-  ok(E("tmHoldCell")(row, "a") && row.a === 1, "Gedrückthalten verringert um 1");
-  tap(row, "c", 2);
-  ok(row.a === 1 && row.c === 1, "danach lässt sich der Treffer als C eintragen");
+  ok(E("tmHoldCell")(row, "a") && row.a === 0, "Gedrückthalten löscht das Feld komplett");
+  tap(row, "a", 2); tap(row, "c", 2);
+  ok(row.a === 1 && row.c === 1, "danach lassen sich die Treffer neu eintragen");
   tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2);
   ok(row.ns === 3, "NS zählt bis 3 und bleibt dort stehen");
 
@@ -1429,12 +1429,13 @@ async function testTrainingMatch() {
   ok(E("tmState").draft.paper[0].a === 2, "kurzes Drücken ohne Halten verringert nicht");
   holdCell.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
   await sleep(600);
-  ok(E("tmState").draft.paper[0].a === 1, "0,5 s gedrückt halten verringert um 1");
+  ok(E("tmState").draft.paper[0].a === 0, "0,5 s gedrückt halten löscht das Feld");
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
-  ok(E("tmState").draft.paper[0].a === 1, "Klick direkt nach dem Halten wird ignoriert");
+  ok(E("tmState").draft.paper[0].a === 0, "Klick direkt nach dem Halten wird ignoriert");
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
-  ok(E("tmState").draft.paper[0].a === 2, "nächstes normales Antippen zählt wieder");
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  ok(E("tmState").draft.paper[0].a === 2, "danach zählt normales Antippen wieder");
   $('#tm-content .tm-rowlabel[data-index="0"]').click();
   ok(E("tmState").draft.paper[0].a === 2, "Antippen der Zielnummer leert nicht");
   const label = $('#tm-content .tm-rowlabel[data-index="0"]');
