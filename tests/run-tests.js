@@ -1520,6 +1520,9 @@ async function testScorerTrainer() {
     if (!okStages || s.shooters.length < 1 || s.shooters.length > 3) { ok(false, "Zufallsmatch hält die Grenzen ein"); break; }
     if (i === 29) ok(true, "Zufallsmatch: 2 Stages, Schusszahl passt zu Short/Medium/Long Course, Stahl als eine Zeile oben, 1–3 Schützen");
   }
+  const many = Array.from({ length: 40 }, () => E("stGenStage")(0)).flatMap((st) => st.targets);
+  ok(many.filter((x) => x.kind === "paper").every((x) => x.ttype && (x.npm === ["Swinger", "Drop Turner", "Mover"].includes(x.ttype))), "Zielarten: bewegliche Ziele (Swinger, Drop Turner, Mover) erlauben NPM, Target/Mini-Target nicht");
+  ok(E("stSteelDesc")({ count: 3, poppers: 2 }) === "2 Popper, 1 Plate", "Stahl wird als Popper und Plates beschrieben");
   const sigs = ["AA", "CC", "DD", "AC", "CD", "AD", "AM", "CM", "DM", "MM", "A", "C", "D", "M"];
   ok(sigs.every((sig) => E("stSignFrames")(sig, "l").length > 0), "für jede Trefferkombination gibt es ein Handzeichen");
   ok(E("stSignFrames")("MM", "r").length === 3, "Double Mike: Faust, auf, wieder zu");
@@ -1548,7 +1551,11 @@ async function testScorerTrainer() {
   $('#st-content [data-action="st-shooter"][data-index="0"]').click();
   ok($("#st-content .st-start"), "Wertung beginnt mit Start");
   $('#st-content [data-action="st-start"]').click();
-  ok($("#st-content .st-lcd").textContent === "6.31", "RO sagt zuerst die Zeit an");
+  ok($("#st-content .st-call-cmd").textContent.includes("Load and make ready"), "RO beginnt mit den offiziellen Range-Befehlen");
+  const cmdTexts = [];
+  for (let k = 0; k < 7; k++) { cmdTexts.push($("#st-content .st-call").textContent); $('#st-content [data-action="st-call-next"]').click(); }
+  ok(cmdTexts.join("|").includes("Stand by") && cmdTexts.join("|").includes("BEEP") && cmdTexts.join("|").includes("Range is clear"), "Ablauf: Load and make ready … Stand by, Startsignal … Range is clear");
+  ok($("#st-content .st-lcd").textContent === "6.31", "danach sagt der RO die Zeit an");
   $('#st-content [data-action="st-call-next"]').click();
   ok($("#st-content .st-call svg.st-steel") && $("#st-content .st-call svg.st-steel").getAttribute("aria-label").includes("1 von 2"), "Stahl: gefallene und stehende Ziele werden gezeigt");
   $('#st-content [data-action="st-call-next"]').click();
@@ -1599,7 +1606,9 @@ async function testScorerTrainer() {
   E('stSession.entries = {}; stSession.truth["0|0"] = ' + JSON.stringify({ ...truth, dq: true, dqRule: "10.4.3", dqReason: "Beim Magazinwechsel löst sich ein Schuss.", time: 0, proc: 0, rows: [row(), row(), row()] }) + ';');
   E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
   $('#st-content [data-action="st-start"]').click();
-  ok($("#st-content .st-call-dq") && $("#st-content .st-call-say").textContent.includes("Magazinwechsel"), "RO beschreibt die DQ-Situation");
+  ok($("#st-content .st-skip"), "Befehle lassen sich überspringen");
+  $('#st-content .st-skip').click();
+  ok($("#st-content .st-call-dq") && $("#st-content .st-call-say").textContent.includes("Magazinwechsel"), "RO beschreibt die DQ-Situation (nach Stand by und Startsignal)");
   w.confirmAnswer = true;
   $('#st-content [data-action="st-dq"]').click();
   ok(w.lastConfirm.includes("Match Disqualification") && $("#st-content .ps2-dq") && $$("#st-content .ps2-check").length === 26, "DQ: Rückfrage, (DQ) beim Namen und Regelliste zum Ankreuzen");
@@ -1637,8 +1646,49 @@ async function testScorerTrainer() {
   E("stGo")("shooters", { stage: 0 });
   ok(!$("#st-content [onerror]") && w.pwned === undefined, "Namen aus dem Speicher werden sicher angezeigt");
 
+  // Stufe Match: Ansage läuft nach Schließen/Wiederöffnen und nach „Back“ aus dem Review weiter
+  E('stStats.level = "match"; stSession = stNewSession(); stSession.truth["0|0"].dq = false; stSession.truth["0|0"].time = 9.5;');
+  E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
+  $('#st-content [data-action="st-start"]').click();
+  E("closeScorerTrainer")();
+  E("openScorerTrainer")();
+  ok(E("stTimer") !== null, "Ansage läuft nach dem Wiederöffnen weiter");
+  E("stGo")("review");
+  ok(E("stTimer") === null, "im Review pausiert die Ansage");
+  $('#st-content [data-action="st-back-score"]').click();
+  ok(E("stTimer") !== null, "nach „Back“ läuft die Ansage weiter");
+  E('stStats.level = "lernen"; stStopCalls();');
+
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
   ok($("#st-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt das Scorer-Training");
+}
+
+// Regression: Daten, die die neuen Bereiche speichern, müssen einen Neustart der App überstehen
+// (vorher scheiterte das Scorer-Training beim Start, sobald einmal Statistik gespeichert war).
+async function testRestartWithSavedData() {
+  section("Neustart mit gespeicherten Daten");
+  const first = boot({ builtins: false });
+  first.E("openScorerTrainer")();
+  first.$('#st-content [data-action="st-new"]').click();
+  first.E('stStats.attempts = 3; stStats.squadWords = "international"; stStats.errors = { "C als D": 2 }; saveStStats(); saveStSession();');
+  first.E('trainingMatches.push(sanitizeTrainingMatch({ name: "T", stages: [{ paper: 2 }], shooters: [{ name: "A" }] })); saveTrainingMatches();');
+  const storage = {};
+  for (let i = 0; i < first.w.localStorage.length; i++) {
+    const k = first.w.localStorage.key(i);
+    storage[k] = JSON.parse(first.w.localStorage.getItem(k));
+  }
+  const { E, $ } = boot({ builtins: false, storage });
+  ok(E("initFailures").length === 0, "alle Teile starten ohne Fehler: " + (E("initFailures").join(", ") || "ok"));
+  ok($("#init-failure-warning").classList.contains("hidden"), "kein Hinweis „Teile der App konnten nicht gestartet werden“");
+  ok(E("stStats").attempts === 3 && E("stStats").squadWords === "international", "Scorer-Statistik bleibt nach dem Neustart erhalten");
+  ok(E("stSession") && E("stSession").stages.length === 2, "laufendes Übungsmatch bleibt nach dem Neustart erhalten");
+  ok(E("trainingMatches").length === 1, "Trainings-Matches bleiben nach dem Neustart erhalten");
+
+  // Scorer-Statistik wandert mit dem Export auf ein neues Gerät
+  const fresh = boot({ builtins: false });
+  const payload = { type: "ipsc-training-export", customDrills: [], editedBuiltins: {}, deletedBuiltinIds: [], scorerStats: storage.ipscScorerStats };
+  fresh.E("importFile")(new fresh.w.File([JSON.stringify(payload)], "e.json")); await sleep(50);
+  ok(fresh.E("stStats").attempts === 3, "Import übernimmt die Scorer-Statistik auf einem neuen Gerät");
 }
 
 function testHtmlHardening() {
@@ -1656,6 +1706,7 @@ function testHtmlHardening() {
   ok(new RegExp(`<script src="data/rules-quiz\\.js\\?v=${v}">`).test(html), "data/rules-quiz.js wird mit Versionsnummer geladen");
 
   ok(fs.existsSync(path.join(ROOT, ".github/workflows/tests.yml")), "Test-Workflow für GitHub Actions ist vorhanden");
+  ok(/\ninit\(\);\s*$/.test(read("app.js")) && (read("app.js").match(/^init\(\);/gm) || []).length === 1, "init() wird als letzte Zeile von app.js aufgerufen (keine Konstanten nach dem Start)");
   ok(!fs.existsSync(path.join(ROOT, "Tests")), "alter, doppelter Tests-Ordner ist entfernt");
   ok(!fs.existsSync(path.join(ROOT, "artifact-index.html")), "artifact-index.html ist entfernt");
 }
@@ -1671,7 +1722,7 @@ function testLicenseFiles() {
 }
 
 (async () => {
-  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testScorerTrainer, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
+  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testScorerTrainer, testRestartWithSavedData, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
     try { await suite(); } catch (e) { failed++; console.log("  ✗ Testblock abgebrochen: " + (e && e.stack || e)); }
   }
   console.log(`\n${passed} bestanden, ${failed} fehlgeschlagen`);

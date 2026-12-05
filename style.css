@@ -2018,3 +2018,6 @@ body.stage-editor-open { overflow: hidden; }
 .st-wrong-title { font-size: 0.85rem; opacity: 0.8; }
 .st-wrong .st-hands { width: 100%; max-height: 110px; display: block; }
 .st-wrong-text { font-size: 0.9rem; }
+.st-call-cmd { font-size: 1.5rem; font-weight: 700; color: #9fd3ff; }
+.st-beep { font-size: 2.2rem; font-weight: 800; letter-spacing: 0.2em; color: #ffd54a; }
+.st-skip { color: #c9d4ff; font-size: 0.9rem; align-self: center; }

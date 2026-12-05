@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.8";
+const APP_VERSION = "2026.12.05.10";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -50,6 +50,62 @@ let stState = null;   // { view, stage, shooter, draft, callIdx, startedAt }
 let stSession = null; // laufendes Übungsmatch
 let stStats = null;   // Statistik über alle Durchgänge
 let stTimer = null;
+
+// Konstanten des Scorer-Trainings (müssen vor init() stehen, weil init() sie beim Start schon braucht)
+const ST_FIRST = ["Thomas", "Michael", "Andreas", "Stefan", "Christian", "Markus", "Martin", "Daniel", "Sabine", "Julia", "Lukas", "Florian", "Katharina", "Bernhard", "Manuel", "Sandra", "Peter", "Georg", "Verena", "Wolfgang"];
+const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Moser", "Mayer", "Hofer", "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Lang", "Brunner"];
+// [Kürzel, Division, Major möglich]
+const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
+const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
+const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
+// DQ-Gründe wie in der Auswahlliste von PractiScore 2 (IPSC Handgun), in derselben Reihenfolge
+const ST_DQ_RULES = [
+  ["10.5.2", "Muzzle pointed uprange or past safe angle"], ["10.5.5", "Sweeping"], ["10.5.6", "Sweeping another person"],
+  ["10.5", "Unsafe Gun Handling"], ["10.5.9", "Finger inside trigger guard while clearing malfunction"],
+  ["10.5.10", "Finger inside trigger guard while loading, reloading, or unloading"], ["10.5.11", "Finger inside trigger guard during movement"],
+  ["10.4.1", "Shot in unsafe direction"], ["10.4.2", "Shot within 3 meters"], ["10.4.3", "Shot while loading, reloading, or unloading"],
+  ["10.4.4", "Shot during remedial action"], ["10.4.5", "Shot while transferring between hands"], ["10.4.6", "Shot during movement"],
+  ["10.4.7", "Shot at metal target < 7m"], ["10.5.1", "Handling without permission"], ["10.5.3", "Dropped gun"],
+  ["10.5.4", "Drawing/holstering while in tunnel"], ["10.5.7", "Muzzle > 1m uprange during holster or draw while facing downrange"],
+  ["10.5.8", "Wearing more than one firearm"], ["10.5.12", "Unsafe loaded and holstered handgun"], ["10.5.13", "Handling ammo in safety area"],
+  ["10.5.14", "Unauthorized loaded firearm"], ["10.5.15", "Retrieving a dropped firearm"], ["10.5.16", "Using prohibited/unsafe ammo"],
+  ["10.6", "Unsportsmanlike conduct"], ["10.7", "Prohibited substances"]
+];
+const ST_DQ_CODES = ST_DQ_RULES.map(r => r[0]);
+// Situationen, die der RO auf der Stage beschreibt, mit der passenden Regel
+const ST_DQ_SCENES = [
+  ["10.5.2", "Beim Magazinwechsel zeigt die Mündung über die 90°-Linie nach hinten."],
+  ["10.5.2", "Beim Laufen nach links dreht der Schütze die Waffe über den Sicherheitswinkel hinaus."],
+  ["10.5.5", "Beim Ziehen zeigt die Mündung über das eigene Bein."],
+  ["10.5.9", "Finger im Abzugsbügel, während der Schütze eine Störung behebt."],
+  ["10.5.10", "Finger im Abzugsbügel beim Magazinwechsel."],
+  ["10.5.11", "Finger im Abzugsbügel, während der Schütze zur nächsten Position läuft."],
+  ["10.4.1", "Ein Schuss geht über den Kugelfang."],
+  ["10.4.2", "Ein Schuss schlägt weniger als 3 m vor dem Schützen im Boden ein."],
+  ["10.4.3", "Beim Magazinwechsel löst sich ein Schuss."],
+  ["10.4.4", "Beim Beheben einer Störung löst sich ein Schuss."],
+  ["10.4.6", "Beim Laufen zwischen zwei Positionen löst sich ein Schuss, ohne auf ein Ziel zu schießen."],
+  ["10.4.7", "Der Schütze schießt aus weniger als 7 m auf ein Stahlziel."],
+  ["10.5.3", "Dem Schützen fällt während der Stage die Waffe zu Boden."]
+];
+// Zielarten für das Zufallsmatch. Bewegliche Ziele verschwinden (NPM möglich).
+const ST_PAPER_TYPES = [
+  { name: "Target", weight: 70, npm: false }, { name: "Mini-Target", weight: 10, npm: false },
+  { name: "Swinger", weight: 7, npm: true }, { name: "Drop Turner", weight: 7, npm: true }, { name: "Mover", weight: 6, npm: true }
+];
+// Official IPSC range commands (Handgun rules, chapter 8.3) – immer auf Englisch
+const ST_RANGE_COMMANDS = ["Load and make ready", "Are you ready?", "Stand by", "BEEP", "If you are finished, unload and show clear", "If clear, hammer down, holster", "Range is clear"];
+const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
+const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
+const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
+const ST_SKIN = "#EFC39B", ST_LINE = "#9A6440", ST_NAIL = "#F8E2CE", ST_CREASE = "#B97C54", ST_SLEEVE = "#3F4650";
+const ST_FIST = {};
+const ST_OPEN = { ext: ["i", "m", "r", "p"], thumb: "open" };
+// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
+const ST_SQUAD_WORDS = {
+  verein: ["is on the line", "is on deck", "is in the hole"],
+  international: ["is the shooter", "is on deck", "is in the hole"]
+};
 const TM_HOLD_MS = 500;
 let tmHoldTimer = null;
 let tmSuppressClick = false; // Klick nach dem Gedrückthalten ignorieren
@@ -259,7 +315,7 @@ const MATCH_ADVICE = {
   speed: { text: "Deine Treffer sind gut, verloren geht vor allem Zeit: Ziehen, Zielwechsel und Positionswechsel beschleunigen.", drills: ["std-draw-first-shot", "std-wide-transitions", "std-box-to-box", "std-shot-reload-shot"] }
 };
 
-init();
+// init() steht ganz unten in der Datei (siehe Ende), damit beim Start alle Konstanten definiert sind.
 
 async function init() {
   customDrills = sanitizeStoredCustomDrills(loadJSON(CUSTOM_STORAGE_KEY, []));
@@ -4500,14 +4556,14 @@ function exportAll() {
     customDrills,
     editedBuiltins,
     deletedBuiltinIds,
-    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, trainingMatches, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
+    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, trainingMatches, scorerStats: stStats, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
     ...(!includeScores && customPlans.length ? { plans: customPlans } : {})
   };
   downloadJSON(JSON.stringify(payload, null, 2), "ipsc-training-export.json");
   localStorage.setItem(LAST_EXPORT_KEY, new Date().toISOString());
   document.getElementById("export-reminder-banner").classList.add("hidden");
   showDbMsg(includeScores
-    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Trainings-Matches, Plänen und Quiz-Fortschritt) heruntergeladen."
+    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Trainings-Matches, Scorer-Statistik, Plänen und Quiz-Fortschritt) heruntergeladen."
     : "Export heruntergeladen – Datei an Kollegen weitergeben, die können sie importieren.");
 }
 
@@ -4779,6 +4835,12 @@ function importFile(file) {
         }
         if (matchesAdded) saveMatches();
       }
+      // Scorer-Statistik nur übernehmen, wenn hier noch keine geführt wird (sonst würde sie überschrieben)
+      let scorerAdopted = false;
+      if (data.scorerStats && typeof data.scorerStats === "object" && stStats && !stStats.attempts) {
+        const incoming = sanitizeStStats(data.scorerStats);
+        if (incoming.attempts) { stStats = incoming; saveStStats(); scorerAdopted = true; }
+      }
       let tmAdded = 0;
       if (Array.isArray(data.trainingMatches)) {
         const known = new Set(trainingMatches.map(m => m.id));
@@ -4823,6 +4885,7 @@ function importFile(file) {
       if (sessionsAdded) parts.push(`${sessionsAdded} Trainingseinheit(en) übernommen`);
       if (matchesAdded) parts.push(`${matchesAdded} Match(es) übernommen`);
       if (tmAdded) parts.push(`${tmAdded} Trainings-Match(es) übernommen`);
+      if (scorerAdopted) parts.push("Scorer-Statistik übernommen");
       if (plansAdded) parts.push(`${plansAdded} Trainingsplan/-pläne übernommen`);
       if (quizMerged) parts.push(`Quiz-Fortschritt für ${quizMerged} Frage(n) übernommen`);
       if (keptLocalEdits) parts.push(`${keptLocalEdits} eigene Bearbeitung(en) beibehalten`);
@@ -6328,7 +6391,7 @@ function renderTmScore(tm) {
     <h2 class="tm-score-title">${escapeHtml(sh.name)} <span class="tm-dim">(${sh.major ? "Major" : "Minor"}${sh.division ? "/" + escapeHtml(sh.division) : ""})</span></h2>
     <p class="tm-stage-name">${escapeHtml(stage.name)}</p>
     <div class="tm-topline">
-      <label class="score-field tm-time"><span>Zeit (s)</span><input type="text" id="tm-time" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" value="${score.time ? tmFormatTime(score.time) : ""}" placeholder="z.B. 1551 = 15,51"${score.dnf ? " disabled" : ""}></label>
+      <label class="score-field tm-time"><span>Zeit (s)</span><input type="text" id="tm-time" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" value="${score.time ? tmFormatTime(score.time) : ""}" placeholder="0,00" aria-label="Zeit, nur Ziffern: 1551 = 15,51"${score.dnf ? " disabled" : ""}></label>
       <div class="score-field tm-proc"><span>Procedurals</span>
         <div class="tm-stepper">
           <button type="button" class="tool-btn" data-action="proc" data-delta="-1" aria-label="Procedural weniger">−</button>
@@ -6569,46 +6632,7 @@ function handleTmClick(e) {
 // Handzeichen, der Scorer tippt sie wie in PractiScore 2 ein. Nach Review und
 // Approve vergleicht die App die Eingabe mit der Ansage und führt eine Statistik.
 
-const ST_FIRST = ["Thomas", "Michael", "Andreas", "Stefan", "Christian", "Markus", "Martin", "Daniel", "Sabine", "Julia", "Lukas", "Florian", "Katharina", "Bernhard", "Manuel", "Sandra", "Peter", "Georg", "Verena", "Wolfgang"];
-const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Moser", "Mayer", "Hofer", "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Lang", "Brunner"];
-// [Kürzel, Division, Major möglich]
-const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
-const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
-const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
-// DQ-Gründe wie in der Auswahlliste von PractiScore 2 (IPSC Handgun), in derselben Reihenfolge
-const ST_DQ_RULES = [
-  ["10.5.2", "Muzzle pointed uprange or past safe angle"], ["10.5.5", "Sweeping"], ["10.5.6", "Sweeping another person"],
-  ["10.5", "Unsafe Gun Handling"], ["10.5.9", "Finger inside trigger guard while clearing malfunction"],
-  ["10.5.10", "Finger inside trigger guard while loading, reloading, or unloading"], ["10.5.11", "Finger inside trigger guard during movement"],
-  ["10.4.1", "Shot in unsafe direction"], ["10.4.2", "Shot within 3 meters"], ["10.4.3", "Shot while loading, reloading, or unloading"],
-  ["10.4.4", "Shot during remedial action"], ["10.4.5", "Shot while transferring between hands"], ["10.4.6", "Shot during movement"],
-  ["10.4.7", "Shot at metal target < 7m"], ["10.5.1", "Handling without permission"], ["10.5.3", "Dropped gun"],
-  ["10.5.4", "Drawing/holstering while in tunnel"], ["10.5.7", "Muzzle > 1m uprange during holster or draw while facing downrange"],
-  ["10.5.8", "Wearing more than one firearm"], ["10.5.12", "Unsafe loaded and holstered handgun"], ["10.5.13", "Handling ammo in safety area"],
-  ["10.5.14", "Unauthorized loaded firearm"], ["10.5.15", "Retrieving a dropped firearm"], ["10.5.16", "Using prohibited/unsafe ammo"],
-  ["10.6", "Unsportsmanlike conduct"], ["10.7", "Prohibited substances"]
-];
-const ST_DQ_CODES = ST_DQ_RULES.map(r => r[0]);
-// Situationen, die der RO auf der Stage beschreibt, mit der passenden Regel
-const ST_DQ_SCENES = [
-  ["10.5.2", "Beim Magazinwechsel zeigt die Mündung über die 90°-Linie nach hinten."],
-  ["10.5.2", "Beim Laufen nach links dreht der Schütze die Waffe über den Sicherheitswinkel hinaus."],
-  ["10.5.5", "Beim Ziehen zeigt die Mündung über das eigene Bein."],
-  ["10.5.9", "Finger im Abzugsbügel, während der Schütze eine Störung behebt."],
-  ["10.5.10", "Finger im Abzugsbügel beim Magazinwechsel."],
-  ["10.5.11", "Finger im Abzugsbügel, während der Schütze zur nächsten Position läuft."],
-  ["10.4.1", "Ein Schuss geht über den Kugelfang."],
-  ["10.4.2", "Ein Schuss schlägt weniger als 3 m vor dem Schützen im Boden ein."],
-  ["10.4.3", "Beim Magazinwechsel löst sich ein Schuss."],
-  ["10.4.4", "Beim Beheben einer Störung löst sich ein Schuss."],
-  ["10.4.6", "Beim Laufen zwischen zwei Positionen löst sich ein Schuss, ohne auf ein Ziel zu schießen."],
-  ["10.4.7", "Der Schütze schießt aus weniger als 7 m auf ein Stahlziel."],
-  ["10.5.3", "Dem Schützen fällt während der Stage die Waffe zu Boden."]
-];
 function stDqLabel(code) { const r = ST_DQ_RULES.find(x => x[0] === code); return r ? `${r[0]} ${r[1]}` : code; }
-const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
-const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
-const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
 
 function stRand(a, b) { return a + Math.random() * (b - a); }
 function stInt(a, b) { return Math.floor(stRand(a, b + 1)); }
@@ -6648,8 +6672,14 @@ function stGenStage(i) {
   const paper = Math.floor((rounds - steel) / 2);
   steel = rounds - paper * 2;
   // Wie in PractiScore 2 (IPSC): alle Stahlziele in einer Zeile „Steel“ ganz oben
-  const targets = steel ? [{ kind: "steel", label: "Steel", count: steel, npm: false }] : [];
-  for (let n = 1; n <= paper; n++) targets.push({ kind: "paper", label: String(n), npm: stChance(0.12) });
+  const poppers = steel ? stInt(0, steel) : 0;
+  const targets = steel ? [{ kind: "steel", label: "Steel", count: steel, npm: false, poppers }] : [];
+  const totalWeight = ST_PAPER_TYPES.reduce((n, t) => n + t.weight, 0);
+  for (let n = 1; n <= paper; n++) {
+    let r = Math.random() * totalWeight, pt = ST_PAPER_TYPES[0];
+    for (const t of ST_PAPER_TYPES) { if ((r -= t.weight) < 0) { pt = t; break; } }
+    targets.push({ kind: "paper", label: String(n), npm: pt.npm, ttype: pt.name });
+  }
   return { name: `Stage ${i + 1}`, type, rounds: paper * 2 + steel, maxPoints: (paper * 2 + steel) * 5, paper, steel, targets };
 }
 
@@ -6696,7 +6726,7 @@ function stGenTruth(stage) {
       if (stChance(0.04)) row.ns = 1;
       return row;
     }
-    for (let i = 0; i < 2; i++) row[t.npm && stChance(0.3) ? "npm" : stRollHit(w)]++;
+    for (let i = 0; i < 2; i++) row[t.npm && stChance(0.25) ? "npm" : stRollHit(w)]++;
     if (stChance(0.06)) row.ns = 1;
     return row;
   });
@@ -6723,7 +6753,8 @@ function sanitizeStSession(raw) {
       name: `Stage ${i + 1}`, type: ST_COURSES[s.type] ? s.type : "short",
       rounds: cleanInt(s.rounds, 0, 0, 64), maxPoints: cleanInt(s.maxPoints, 0, 0, 400),
       paper: cleanInt(s.paper, 0, 0, 40), steel: cleanInt(s.steel, 0, 0, 40),
-      targets: cleanArr(s.targets, 40).map(t => ({ kind: t && t.kind === "steel" ? "steel" : "paper", label: cleanStr(t && t.label, 12), npm: !!(t && t.npm), count: cleanInt(t && t.count, 1, 1, 20) }))
+      targets: cleanArr(s.targets, 40).map(t => ({ kind: t && t.kind === "steel" ? "steel" : "paper", label: cleanStr(t && t.label, 12), npm: !!(t && t.npm), count: cleanInt(t && t.count, 1, 1, 20),
+        poppers: cleanInt(t && t.poppers, 0, 0, 20), ttype: ST_PAPER_TYPES.some(pt => pt.name === (t && t.ttype)) ? t.ttype : "Target" }))
     }));
     const shooters = raw.shooters.slice(0, 3).map(sh => ({
       last: cleanStr(sh.last, 30), first: cleanStr(sh.first, 30),
@@ -6753,7 +6784,6 @@ function sanitizeStSession(raw) {
 
 // ----- Handzeichen -----
 
-const ST_SKIN = "#EFC39B", ST_LINE = "#9A6440", ST_NAIL = "#F8E2CE", ST_CREASE = "#B97C54", ST_SLEEVE = "#3F4650";
 
 function stFinger(x, y, w, L) {
   return `<rect x="${x}" y="${y - L}" width="${w}" height="${L + 4}" rx="${w / 2}" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1.2"/>` +
@@ -6782,8 +6812,6 @@ function stHand(o) {
   return s + "</g>";
 }
 
-const ST_FIST = {};
-const ST_OPEN = { ext: ["i", "m", "r", "p"], thumb: "open" };
 
 // Handzeichen-Abfolge für die Treffer eines Papierziels. side: Richtung für „seitlich“
 function stSignFrames(sig, side) {
@@ -6817,16 +6845,30 @@ function stSignSvg(frames) {
     (i < frames.length - 1 ? `<path d="M${i * 180 + 82} 0h16m-6 -6l6 6l-6 6" stroke="#888780" stroke-width="2.5" fill="none"/>` : "")).join("") + "</svg>";
 }
 
-function stSteelSvg(hits, total) {
+function stSteelSvg(hits, total, poppers = total) {
   const w = total * 70;
   let g = "";
   for (let i = 0; i < total; i++) {
     const x = i * 70;
+    if (i >= poppers) {
+      // Plate auf Ständer: gefallen = Platte liegt am Boden
+      g += `<rect x="${x - 2}" y="10" width="4" height="42" fill="#5d6470"/>` + (i < hits
+        ? `<ellipse cx="${x + 14}" cy="49" rx="13" ry="4" fill="#8a8f98"/>`
+        : `<circle cx="${x}" cy="0" r="14" fill="#8a8f98"/>`);
+      continue;
+    }
     g += i < hits
       ? `<g transform="translate(${x} 52) rotate(-80)"><rect x="-5" y="-60" width="10" height="34" rx="3" fill="#8a8f98"/><circle cx="0" cy="-70" r="13" fill="#8a8f98"/></g>`
       : `<rect x="${x - 5}" y="-4" width="10" height="56" rx="3" fill="#8a8f98"/><circle cx="${x}" cy="-18" r="19" fill="#8a8f98"/>`;
   }
   return `<svg class="st-hands st-steel" viewBox="-45 -50 ${w + 20} 115" role="img" aria-label="${hits} von ${total} Stahlzielen gefallen"><rect x="-40" y="52" width="${w + 10}" height="7" rx="2" fill="#6b5a45"/>${g}</svg>`;
+}
+
+function stSteelDesc(t) {
+  const plates = t.count - (t.poppers || 0), parts = [];
+  if (t.poppers) parts.push(`${t.poppers} Popper`);
+  if (plates) parts.push(`${plates} Plate${plates === 1 ? "" : "s"}`);
+  return parts.join(", ");
 }
 
 function stRowSig(row) {
@@ -6844,8 +6886,9 @@ function stRowText(row) {
 
 // Ansage-Schritte: Zeit, jedes Ziel, Procedurals
 function stCalls(stage, truth) {
-  if (truth.dq) return [{ type: "dq" }];
-  const calls = [{ type: "time" }];
+  const cmds = (list) => list.map(text => ({ type: "cmd", text }));
+  if (truth.dq) return cmds(ST_RANGE_COMMANDS.slice(0, 4)).concat([{ type: "dq" }]);
+  const calls = cmds(ST_RANGE_COMMANDS).concat([{ type: "time" }]);
   stage.targets.forEach((t, i) => calls.push({ type: "target", i, side: stChance(0.5) ? "r" : "l" }));
   if (truth.proc) calls.push({ type: "proc" });
   calls.push({ type: "end" });
@@ -6854,12 +6897,15 @@ function stCalls(stage, truth) {
 
 function stCallHtml(stage, truth, call, level) {
   if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-say">${escapeHtml(truth.dqReason)}</div><div class="st-call-text">Disqualifikation – DQ eintragen und den Grund auswählen.</div>`;
+  if (call.type === "cmd") return call.text === "BEEP"
+    ? `<div class="st-call-label">Startsignal</div><div class="st-beep">BEEP</div><div class="st-call-text">Der Schütze schießt die Stage …</div>`
+    : `<div class="st-call-label">RO</div><div class="st-call-cmd" lang="en">„${escapeHtml(call.text)}“</div>`;
   if (call.type === "time") return `<div class="st-call-label">Zeit am Timer</div><div class="st-lcd">${truth.time.toFixed(2)}</div>`;
   if (call.type === "proc") return `<div class="st-call-label">RO sagt an</div><div class="st-call-say">„${truth.proc === 1 ? "Ein Procedural" : truth.proc + " Procedurals"} – ${escapeHtml(truth.procReasons.join(", "))}“</div>`;
   if (call.type === "end") return `<div class="st-call-label">Alle Ziele angesagt</div><div class="st-call-text">Jetzt prüfen und auf <strong>Review</strong> tippen.</div>`;
   const t = stage.targets[call.i], row = truth.rows[call.i];
   let visual = "", say = [];
-  if (t.kind === "steel") visual = stSteelSvg(row.a, t.count);
+  if (t.kind === "steel") visual = stSteelSvg(row.a, t.count, t.poppers === undefined ? t.count : t.poppers);
   else {
     const sig = stRowSig(row);
     visual = stSignSvg(stSignFrames(sig, call.side));
@@ -6867,7 +6913,7 @@ function stCallHtml(stage, truth, call, level) {
     if (row.npm) say.push(row.npm > 1 ? "zwei No Penalty Miss" : "No Penalty Miss");
   }
   if (row.ns) say.push(row.ns > 1 ? `${row.ns} No-Shoot` : "No-Shoot!");
-  return `<div class="st-call-label">${t.kind === "steel" ? `Stahl (${t.count} Ziel${t.count === 1 ? "" : "e"})` : "Ziel " + escapeHtml(t.label)}</div>
+  return `<div class="st-call-label">${t.kind === "steel" ? `Stahl (${stSteelDesc(t)})` : `Ziel ${escapeHtml(t.label)}${t.ttype && t.ttype !== "Target" ? ` · ${escapeHtml(t.ttype)}` : ""}`}</div>
     ${visual}
     ${say.length ? `<div class="st-call-say">„${escapeHtml(say.join(" – "))}“</div>` : ""}
 `;
@@ -6875,8 +6921,9 @@ function stCallHtml(stage, truth, call, level) {
 
 function stSpeakCall(stage, truth, call) {
   if (!stStats.voice || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
-  let text = "";
-  if (call.type === "dq") text = "Stop!";
+  let text = "", lang = "de-AT";
+  if (call.type === "cmd") { text = call.text === "BEEP" ? "" : call.text; lang = "en-US"; }
+  else if (call.type === "dq") text = "Stop!";
   else if (call.type === "time") text = "Zeit " + truth.time.toFixed(2).replace(".", " Komma ");
   else if (call.type === "proc") text = (truth.proc === 1 ? "Ein Procedural, " : truth.proc + " Procedurals, ") + truth.procReasons.join(", ");
   else if (call.type === "target") {
@@ -6890,7 +6937,7 @@ function stSpeakCall(stage, truth, call) {
   try {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
-    u.lang = "de-AT";
+    u.lang = lang;
     window.speechSynthesis.speak(u);
   } catch (e) { /* Sprachausgabe nicht verfügbar */ }
 }
@@ -7013,6 +7060,8 @@ function initScorerTrainer() {
 function openScorerTrainer() {
   if (!stState) stState = { view: "home" };
   renderSt();
+  // Laufende Ansage (Stufe Match/Profi) nach dem Wiederöffnen fortsetzen
+  if (stState.view === "score" && stState.calls && stState.callIdx !== null && stState.callIdx !== undefined) stScheduleCall();
   const overlayEl = document.getElementById("st-overlay");
   if (overlayEl.classList.contains("hidden")) { overlayEl.classList.remove("hidden"); lockBodyScroll(); }
 }
@@ -7082,7 +7131,7 @@ function stRenderHome() {
 function stLegendHtml() {
   const items = [["AA", "Double Alpha"], ["CC", "Double Charlie"], ["DD", "Double Delta"], ["AC", "Alpha + Charlie"], ["CD", "Charlie + Delta"], ["AD", "Alpha + Delta"], ["M", "Mike (Faust)"], ["AM", "Alpha + Mike"], ["MM", "Double Mike"]];
   return `<div class="st-legend">${items.map(([sig, label]) => `<div class="st-legend-item">${stSignSvg(stSignFrames(sig, "r"))}<span>${label}</span></div>`).join("")}</div>
-    <p class="ps2-hint">No-Shoot, No Penalty Miss und Procedurals sagt der RO an. Stahl siehst du selbst: Die Stahlzeile ist mit allen Treffern vorbelegt, für jedes stehende Ziel einmal M antippen.<br>Punkte Minor/Major: A 5/5 · C 3/4 · D 1/2 · Miss, No-Shoot, Procedural je −10.</p>`;
+    <p class="ps2-hint">No-Shoot, No Penalty Miss und Procedurals sagt der RO an. Stahl siehst du selbst: Die Stahlzeile ist mit allen Treffern vorbelegt, für jedes stehende Ziel einmal M antippen.<br>Range-Befehle (immer Englisch): Load and make ready · Are you ready? · Stand by · Startsignal · Stop · If you are finished, unload and show clear · If clear, hammer down, holster · Range is clear.<br>Punkte Minor/Major: A 5/5 · C 3/4 · D 1/2 · Miss, No-Shoot, Procedural je −10.</p>`;
 }
 
 function stRenderStages() {
@@ -7214,7 +7263,10 @@ function stCallCardInner() {
       <span>${stState.callIdx + 1}/${calls.length}</span>
       <button type="button" class="ps2-btn ps2-grey" data-action="st-call-next"${stState.callIdx >= calls.length - 1 ? " disabled" : ""}>Weiter ›</button>
     </div>` : `<div class="st-call-nav"><span>${stState.callIdx + 1}/${calls.length}</span></div>`;
-  return stCallHtml(st, truth, calls[stState.callIdx], level) + nav;
+  const firstNonCmd = calls.findIndex(c => c.type !== "cmd");
+  const skip = calls[stState.callIdx].type === "cmd" && firstNonCmd > 0
+    ? `<button type="button" class="ps2-link st-skip" data-action="st-call-skip" data-to="${firstNonCmd}">Befehle überspringen ›</button>` : "";
+  return stCallHtml(st, truth, calls[stState.callIdx], level) + nav + skip;
 }
 
 function stScheduleCall() {
@@ -7224,7 +7276,7 @@ function stScheduleCall() {
   const calls = stState.calls;
   if (stState.callIdx >= calls.length - 1) return;
   const cur = calls[stState.callIdx];
-  const wait = cur.type === "time" ? auto + 1200 : cur.type === "proc" || cur.type === "dq" ? auto + 1500 : auto;
+  const wait = cur.type === "cmd" ? (cur.text === "BEEP" ? 2200 : 1300) : cur.type === "time" ? auto + 1200 : cur.type === "proc" || cur.type === "dq" ? auto + 1500 : auto;
   stTimer = setTimeout(() => { stState.callIdx++; stUpdateCall(); stScheduleCall(); }, wait);
 }
 
@@ -7339,11 +7391,6 @@ function stRenderResult() {
   </div>`;
 }
 
-// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
-const ST_SQUAD_WORDS = {
-  verein: ["is on the line", "is on deck", "is in the hole"],
-  international: ["is the shooter", "is on deck", "is in the hole"]
-};
 
 // Schussreihenfolge je Stage wie bei der IROA-Rotation: pro Stage rückt der erste
 // Schütze ans Ende der Liste (Stage 1: A B C, Stage 2: B C A).
@@ -7395,7 +7442,7 @@ function stWrongTargetsHtml(st, truth, e) {
     const want = truth.rows[i], got = e.rows[i];
     if (ST_COLS.every(([k]) => want[k] === got[k])) return "";
     const call = calls.find(c => c.type === "target" && c.i === i);
-    const visual = t.kind === "steel" ? stSteelSvg(want.a, t.count) : stSignSvg(stSignFrames(stRowSig(want), call ? call.side : "r"));
+    const visual = t.kind === "steel" ? stSteelSvg(want.a, t.count, t.poppers === undefined ? t.count : t.poppers) : stSignSvg(stSignFrames(stRowSig(want), call ? call.side : "r"));
     const meaning = t.kind === "steel"
       ? `${want.a} von ${t.count} gefallen${want.m ? ` = ${want.m} Mike` : ""}`
       : stRowText(want);
@@ -7526,6 +7573,10 @@ function handleStClick(e) {
       stScheduleCall();
       break;
     }
+    case "st-call-skip":
+      stState.callIdx = Number(btn.dataset.to);
+      stUpdateCall(); stScheduleCall();
+      break;
     case "st-call-prev": case "st-call-next":
       stState.callIdx = Math.max(0, Math.min(stState.calls.length - 1, stState.callIdx + (a === "st-call-next" ? 1 : -1)));
       stUpdateCall();
@@ -7563,7 +7614,7 @@ function handleStClick(e) {
       stGo("review");
       break;
     }
-    case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-back-score": stState.view = "score"; stRenderScore(); stScheduleCall(); break;
     case "st-call-show": stState.callShown = true; renderSt(); break;
     case "st-call-speak": stSpeakSquad(stState.stage); break;
     case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
@@ -7587,3 +7638,6 @@ function handleStClick(e) {
       break;
   }
 }
+
+// App starten – bewusst als letzte Zeile, damit alle Konstanten und Variablen oben schon definiert sind
+init();
