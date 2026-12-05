@@ -1637,6 +1637,19 @@ async function testScorerTrainer() {
   E("stGo")("shooters", { stage: 0 });
   ok(!$("#st-content [onerror]") && w.pwned === undefined, "Namen aus dem Speicher werden sicher angezeigt");
 
+  // Stufe Match: Ansage läuft nach Schließen/Wiederöffnen und nach „Back“ aus dem Review weiter
+  E('stStats.level = "match"; stSession = stNewSession(); stSession.truth["0|0"].dq = false; stSession.truth["0|0"].time = 9.5;');
+  E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
+  $('#st-content [data-action="st-start"]').click();
+  E("closeScorerTrainer")();
+  E("openScorerTrainer")();
+  ok(E("stTimer") !== null, "Ansage läuft nach dem Wiederöffnen weiter");
+  E("stGo")("review");
+  ok(E("stTimer") === null, "im Review pausiert die Ansage");
+  $('#st-content [data-action="st-back-score"]').click();
+  ok(E("stTimer") !== null, "nach „Back“ läuft die Ansage weiter");
+  E('stStats.level = "lernen"; stStopCalls();');
+
   w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
   ok($("#st-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt das Scorer-Training");
 }
@@ -1661,6 +1674,12 @@ async function testRestartWithSavedData() {
   ok(E("stStats").attempts === 3 && E("stStats").squadWords === "international", "Scorer-Statistik bleibt nach dem Neustart erhalten");
   ok(E("stSession") && E("stSession").stages.length === 2, "laufendes Übungsmatch bleibt nach dem Neustart erhalten");
   ok(E("trainingMatches").length === 1, "Trainings-Matches bleiben nach dem Neustart erhalten");
+
+  // Scorer-Statistik wandert mit dem Export auf ein neues Gerät
+  const fresh = boot({ builtins: false });
+  const payload = { type: "ipsc-training-export", customDrills: [], editedBuiltins: {}, deletedBuiltinIds: [], scorerStats: storage.ipscScorerStats };
+  fresh.E("importFile")(new fresh.w.File([JSON.stringify(payload)], "e.json")); await sleep(50);
+  ok(fresh.E("stStats").attempts === 3, "Import übernimmt die Scorer-Statistik auf einem neuen Gerät");
 }
 
 function testHtmlHardening() {

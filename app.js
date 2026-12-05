@@ -4549,14 +4549,14 @@ function exportAll() {
     customDrills,
     editedBuiltins,
     deletedBuiltinIds,
-    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, trainingMatches, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
+    ...(includeScores ? { scoreLogs, favorites: [...favorites], sessions, matches, trainingMatches, scorerStats: stStats, plans: customPlans, planProgress, rulesQuiz: { stats: rulesQuiz.stats } } : {}),
     ...(!includeScores && customPlans.length ? { plans: customPlans } : {})
   };
   downloadJSON(JSON.stringify(payload, null, 2), "ipsc-training-export.json");
   localStorage.setItem(LAST_EXPORT_KEY, new Date().toISOString());
   document.getElementById("export-reminder-banner").classList.add("hidden");
   showDbMsg(includeScores
-    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Trainings-Matches, Plänen und Quiz-Fortschritt) heruntergeladen."
+    ? "Export (inkl. Zeiten, Favoriten, Tagebuch, Matches, Trainings-Matches, Scorer-Statistik, Plänen und Quiz-Fortschritt) heruntergeladen."
     : "Export heruntergeladen – Datei an Kollegen weitergeben, die können sie importieren.");
 }
 
@@ -4828,6 +4828,12 @@ function importFile(file) {
         }
         if (matchesAdded) saveMatches();
       }
+      // Scorer-Statistik nur übernehmen, wenn hier noch keine geführt wird (sonst würde sie überschrieben)
+      let scorerAdopted = false;
+      if (data.scorerStats && typeof data.scorerStats === "object" && stStats && !stStats.attempts) {
+        const incoming = sanitizeStStats(data.scorerStats);
+        if (incoming.attempts) { stStats = incoming; saveStStats(); scorerAdopted = true; }
+      }
       let tmAdded = 0;
       if (Array.isArray(data.trainingMatches)) {
         const known = new Set(trainingMatches.map(m => m.id));
@@ -4872,6 +4878,7 @@ function importFile(file) {
       if (sessionsAdded) parts.push(`${sessionsAdded} Trainingseinheit(en) übernommen`);
       if (matchesAdded) parts.push(`${matchesAdded} Match(es) übernommen`);
       if (tmAdded) parts.push(`${tmAdded} Trainings-Match(es) übernommen`);
+      if (scorerAdopted) parts.push("Scorer-Statistik übernommen");
       if (plansAdded) parts.push(`${plansAdded} Trainingsplan/-pläne übernommen`);
       if (quizMerged) parts.push(`Quiz-Fortschritt für ${quizMerged} Frage(n) übernommen`);
       if (keptLocalEdits) parts.push(`${keptLocalEdits} eigene Bearbeitung(en) beibehalten`);
@@ -6377,7 +6384,7 @@ function renderTmScore(tm) {
     <h2 class="tm-score-title">${escapeHtml(sh.name)} <span class="tm-dim">(${sh.major ? "Major" : "Minor"}${sh.division ? "/" + escapeHtml(sh.division) : ""})</span></h2>
     <p class="tm-stage-name">${escapeHtml(stage.name)}</p>
     <div class="tm-topline">
-      <label class="score-field tm-time"><span>Zeit (s)</span><input type="text" id="tm-time" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" value="${score.time ? tmFormatTime(score.time) : ""}" placeholder="z.B. 1551 = 15,51"${score.dnf ? " disabled" : ""}></label>
+      <label class="score-field tm-time"><span>Zeit (s)</span><input type="text" id="tm-time" inputmode="numeric" pattern="[0-9,]*" autocomplete="off" value="${score.time ? tmFormatTime(score.time) : ""}" placeholder="0,00" aria-label="Zeit, nur Ziffern: 1551 = 15,51"${score.dnf ? " disabled" : ""}></label>
       <div class="score-field tm-proc"><span>Procedurals</span>
         <div class="tm-stepper">
           <button type="button" class="tool-btn" data-action="proc" data-delta="-1" aria-label="Procedural weniger">−</button>
@@ -7020,6 +7027,8 @@ function initScorerTrainer() {
 function openScorerTrainer() {
   if (!stState) stState = { view: "home" };
   renderSt();
+  // Laufende Ansage (Stufe Match/Profi) nach dem Wiederöffnen fortsetzen
+  if (stState.view === "score" && stState.calls && stState.callIdx !== null && stState.callIdx !== undefined) stScheduleCall();
   const overlayEl = document.getElementById("st-overlay");
   if (overlayEl.classList.contains("hidden")) { overlayEl.classList.remove("hidden"); lockBodyScroll(); }
 }
@@ -7565,7 +7574,7 @@ function handleStClick(e) {
       stGo("review");
       break;
     }
-    case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-back-score": stState.view = "score"; stRenderScore(); stScheduleCall(); break;
     case "st-call-show": stState.callShown = true; renderSt(); break;
     case "st-call-speak": stSpeakSquad(stState.stage); break;
     case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
