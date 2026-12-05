@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.2";
+const APP_VERSION = "2026.12.05.4";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -37,6 +37,19 @@ const TM_HIT_KEYS = ["a", "c", "d", "m"];
 const TM_EXTRA_MAX = 3; // NS/NPM pro Ziel: höchstens 3
 let trainingMatches = [];
 let tmState = null; // { view, matchId, stageId, shooterId, draft, division }
+
+// Scorer-Training (Logik ganz unten bei initScorerTrainer)
+const ST_STATS_KEY = "ipscScorerStats";
+const ST_SESSION_KEY = "ipscScorerSession";
+const ST_LEVELS = {
+  lernen: { label: "Lernen", auto: 0, hint: "Ansage bleibt stehen, Auflösung als Text, „Weiter“ selbst tippen" },
+  match: { label: "Match", auto: 3200, hint: "Ansage im Match-Tempo, keine Auflösung" },
+  profi: { label: "Profi", auto: 1800, hint: "schnelle Ansage, keine Auflösung" }
+};
+let stState = null;   // { view, stage, shooter, draft, callIdx, startedAt }
+let stSession = null; // laufendes Übungsmatch
+let stStats = null;   // Statistik über alle Durchgänge
+let stTimer = null;
 const TM_HOLD_MS = 500;
 let tmHoldTimer = null;
 let tmSuppressClick = false; // Klick nach dem Gedrückthalten ignorieren
@@ -293,6 +306,7 @@ async function init() {
   safeInit("Statistik", initStats);
   safeInit("Regel-Quiz", initRulesQuiz);
   safeInit("Trainings-Match", initTrainingMatches);
+  safeInit("Scorer-Training", initScorerTrainer);
   safeInit("Trainingspläne", initPlans);
   safeInit("Druckvorlagen", initPrintTargets);
   safeInit("Mehrere teilen", initMultiShare);
@@ -304,7 +318,7 @@ async function init() {
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape") {
       if (closeStageEditor()) return;
-      closeDetail(); closeCreate(); closeSettings(); closeJournal(); closePrintTargets(); closeMatches(); closePlans(); closeStats(); closeRulesQuiz(); closeTrainingMatches(); closeMultiShare();
+      closeDetail(); closeCreate(); closeSettings(); closeJournal(); closePrintTargets(); closeMatches(); closePlans(); closeStats(); closeRulesQuiz(); closeTrainingMatches(); closeScorerTrainer(); closeMultiShare();
     }
   });
 
@@ -5939,7 +5953,7 @@ function tmMissingHits(score, stage) {
 }
 
 // Antippen zählt nur hoch, solange das Ziel noch Treffer offen hat (NS/NPM bis 3).
-// Verringern oder Leeren geht nur durch Gedrückthalten, damit am Stand kein Score
+// Leeren geht nur durch Gedrückthalten, damit am Stand kein Score
 // versehentlich verloren geht. Rückgabe: ob sich etwas geändert hat.
 function tmTapCell(row, key, cap) {
   if (!TM_HIT_KEYS.includes(key)) {
@@ -5952,9 +5966,10 @@ function tmTapCell(row, key, cap) {
   return true;
 }
 
+// Gedrückthalten leert die Zelle komplett (wie in PractiScore 2)
 function tmHoldCell(row, key) {
   if (!(row[key] > 0)) return false;
-  row[key]--;
+  row[key] = 0;
   return true;
 }
 
@@ -6037,7 +6052,7 @@ function initTrainingMatches() {
   const box = document.getElementById("tm-content");
   box.addEventListener("click", handleTmClick);
   box.addEventListener("input", handleTmInput);
-  // Gedrückthalten (0,5 s): Zelle −1, Zielnummer = Ziel leeren
+  // Gedrückthalten (0,5 s): Zelle leeren, Zielnummer = ganzes Ziel leeren
   const cancelHold = () => {
     clearTimeout(tmHoldTimer); tmHoldTimer = null;
     box.querySelectorAll(".holding").forEach(el => el.classList.remove("holding"));
@@ -6316,7 +6331,7 @@ function renderTmScore(tm) {
         ${score.steel.map((r, i) => rowHtml(r, i, true)).join("")}
       </tbody>
     </table>
-    <p class="tm-hint" id="tm-hint">Antippen = +1 · gedrückt halten = −1 · Zielnummer gedrückt halten = Ziel leeren</p>
+    <p class="tm-hint" id="tm-hint">Antippen = +1 · gedrückt halten = Feld löschen · Zielnummer gedrückt halten = Ziel leeren</p>
     <p class="tm-live" id="tm-live"></p>
     <div class="form-actions tm-actions">
       <button type="button" class="tool-btn${score.dnf ? " active" : ""}" data-action="dnf">DNF/0</button>
@@ -6498,8 +6513,8 @@ function handleTmClick(e) {
       if (!row) break;
       if (tmTapCell(row, btn.dataset.key, steel ? 1 : stage.hits)) renderTmScore(tm);
       else tmFlashHint(btn, TM_HIT_KEYS.includes(btn.dataset.key)
-        ? "Ziel ist voll – zum Ändern eine Zelle gedrückt halten (−1)."
-        : "Maximal 3 – zum Verringern gedrückt halten.");
+        ? "Ziel ist voll – zum Ändern ein Feld gedrückt halten (löscht es)."
+        : "Maximal 3 – zum Löschen gedrückt halten.");
       break;
     }
     case "proc":
@@ -6532,5 +6547,885 @@ function handleTmClick(e) {
       if (msg) msg.textContent = `In „Matches“ übernommen – dort siehst du die Punktverlust-Analyse.`;
       break;
     }
+  }
+}
+
+// ---------- Scorer-Training: Wertung üben wie mit PractiScore 2 ----------
+// Ein Zufallsmatch mit zwei Stages (Short/Medium/Long Course) und 1–3 Schützen.
+// Nach „Start“ sagt der RO die Zeit an und zeigt Ziel für Ziel die Treffer mit
+// Handzeichen, der Scorer tippt sie wie in PractiScore 2 ein. Nach Review und
+// Approve vergleicht die App die Eingabe mit der Ansage und führt eine Statistik.
+
+const ST_FIRST = ["Thomas", "Michael", "Andreas", "Stefan", "Christian", "Markus", "Martin", "Daniel", "Sabine", "Julia", "Lukas", "Florian", "Katharina", "Bernhard", "Manuel", "Sandra", "Peter", "Georg", "Verena", "Wolfgang"];
+const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Moser", "Mayer", "Hofer", "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Lang", "Brunner"];
+// [Kürzel, Division, Major möglich]
+const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
+const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
+const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
+const ST_DQ_REASONS = ["180°-Linie gebrochen", "Finger im Abzugsbügel beim Magazinwechsel", "unbeabsichtigte Schussabgabe", "Waffe fallen gelassen"];
+const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
+const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
+const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
+
+function stRand(a, b) { return a + Math.random() * (b - a); }
+function stInt(a, b) { return Math.floor(stRand(a, b + 1)); }
+function stPick(list) { return list[Math.floor(Math.random() * list.length)]; }
+function stChance(p) { return Math.random() < p; }
+
+function stDefaultStats() {
+  return { level: "lernen", voice: false, attempts: 0, perfect: 0, streak: 0, bestStreak: 0, targets: 0, wrongTargets: 0, secs: 0, errors: {} };
+}
+
+function sanitizeStStats(raw) {
+  const d = stDefaultStats();
+  if (!raw || typeof raw !== "object") return d;
+  const n = (k) => cleanInt(raw[k], 0, 0, 1e7);
+  const errors = {};
+  if (raw.errors && typeof raw.errors === "object") {
+    for (const [k, v] of Object.entries(raw.errors)) if (/^[a-z/ -]{1,20}$/i.test(k)) errors[k] = cleanInt(v, 0, 0, 1e7);
+  }
+  return {
+    level: ST_LEVELS[raw.level] ? raw.level : d.level, voice: !!raw.voice,
+    attempts: n("attempts"), perfect: n("perfect"), streak: n("streak"), bestStreak: n("bestStreak"),
+    targets: n("targets"), wrongTargets: n("wrongTargets"), secs: n("secs"), errors
+  };
+}
+
+function saveStStats() { saveJSON(ST_STATS_KEY, stStats); }
+function saveStSession() { saveJSON(ST_SESSION_KEY, stSession); }
+
+// ----- Zufallsmatch -----
+
+function stGenStage(i) {
+  const type = stPick(Object.keys(ST_COURSES));
+  const c = ST_COURSES[type];
+  const rounds = stInt(c.min, c.max);
+  let steel = stInt(0, Math.min(6, rounds - 2));
+  const paper = Math.floor((rounds - steel) / 2);
+  steel = rounds - paper * 2;
+  // Wie in PractiScore 2 (IPSC): alle Stahlziele in einer Zeile „Steel“ ganz oben
+  const targets = steel ? [{ kind: "steel", label: "Steel", count: steel, npm: false }] : [];
+  for (let n = 1; n <= paper; n++) targets.push({ kind: "paper", label: String(n), npm: stChance(0.12) });
+  return { name: `Stage ${i + 1}`, type, rounds: paper * 2 + steel, maxPoints: (paper * 2 + steel) * 5, paper, steel, targets };
+}
+
+function stGenShooters() {
+  const count = stInt(1, 3), used = new Set(), list = [];
+  while (list.length < count) {
+    const last = stPick(ST_LAST), first = stPick(ST_FIRST);
+    if (used.has(last)) continue;
+    used.add(last);
+    const div = stPick(ST_DIVS);
+    list.push({ last, first, div: div[0], major: div[2] && stChance(0.5), cat: stChance(0.3) ? stPick(["J", "S", "L", "SS"]) : "" });
+  }
+  return list;
+}
+
+// Wahrscheinlichkeiten der Trefferarten; häufige eigene Fehler kommen öfter dran
+function stHitWeights() {
+  const w = { a: 0.6, c: 0.22, d: 0.09, m: 0.09 };
+  const e = (stStats && stStats.errors) || {};
+  const att = Math.max(5, (stStats && stStats.attempts) || 0);
+  for (const k of ["c", "d", "m"]) {
+    const n = Object.entries(e).filter(([name]) => name.toLowerCase().split(/[ /]/).includes(ST_KEY_LABEL[k].toLowerCase())).reduce((s, [, v]) => s + v, 0);
+    w[k] += Math.min(0.12, n / att * 0.3);
+  }
+  return w;
+}
+
+function stRollHit(w) {
+  let r = Math.random() * (w.a + w.c + w.d + w.m);
+  for (const k of ["a", "c", "d", "m"]) { if ((r -= w[k]) < 0) return k; }
+  return "a";
+}
+
+function stGenTruth(stage) {
+  if (stChance(0.03)) return { dq: true, dqReason: stPick(ST_DQ_REASONS), time: 0, proc: 0, procReasons: [], rows: stage.targets.map(stEmptyRow) };
+  const w = stHitWeights();
+  const rows = stage.targets.map(t => {
+    const row = stEmptyRow();
+    if (t.kind === "steel") {
+      for (let k = 0; k < t.count; k++) row[stChance(0.88) ? "a" : "m"]++;
+      if (stChance(0.04)) row.ns = 1;
+      return row;
+    }
+    for (let i = 0; i < 2; i++) row[t.npm && stChance(0.3) ? "npm" : stRollHit(w)]++;
+    if (stChance(0.06)) row.ns = 1;
+    return row;
+  });
+  const proc = stChance(0.12) ? (stChance(0.25) ? 2 : 1) : 0;
+  const procReasons = Array.from({ length: proc }, () => stPick(ST_PROC_REASONS));
+  const time = Math.round((stage.rounds * stRand(0.42, 0.85) + stRand(1.8, 5.5)) * 100) / 100;
+  return { dq: false, time, proc, procReasons, rows };
+}
+
+function stEmptyRow() { return { a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 }; }
+
+function stNewSession() {
+  const stages = [stGenStage(0), stGenStage(1)];
+  const shooters = stGenShooters();
+  const truth = {};
+  stages.forEach((st, si) => shooters.forEach((sh, hi) => { truth[si + "|" + hi] = stGenTruth(st); }));
+  return { created: new Date().toISOString(), stages, shooters, truth, entries: {} };
+}
+
+function sanitizeStSession(raw) {
+  try {
+    if (!raw || !Array.isArray(raw.stages) || !Array.isArray(raw.shooters) || !raw.truth) return null;
+    const stages = raw.stages.slice(0, 2).map((s, i) => ({
+      name: `Stage ${i + 1}`, type: ST_COURSES[s.type] ? s.type : "short",
+      rounds: cleanInt(s.rounds, 0, 0, 64), maxPoints: cleanInt(s.maxPoints, 0, 0, 400),
+      paper: cleanInt(s.paper, 0, 0, 40), steel: cleanInt(s.steel, 0, 0, 40),
+      targets: cleanArr(s.targets, 40).map(t => ({ kind: t && t.kind === "steel" ? "steel" : "paper", label: cleanStr(t && t.label, 12), npm: !!(t && t.npm), count: cleanInt(t && t.count, 1, 1, 20) }))
+    }));
+    const shooters = raw.shooters.slice(0, 3).map(sh => ({
+      last: cleanStr(sh.last, 30), first: cleanStr(sh.first, 30),
+      div: ST_DIVS.some(d => d[0] === sh.div) ? sh.div : "P", major: !!sh.major,
+      cat: ["J", "S", "L", "SS"].includes(sh.cat) ? sh.cat : ""
+    }));
+    const row = (r) => { const o = stEmptyRow(); for (const k of Object.keys(o)) o[k] = cleanInt(r && r[k], 0, 0, 20); return o; };
+    const rec = (r, st) => r && typeof r === "object" ? {
+      dq: !!r.dq, dnf: !!r.dnf, dqReason: cleanStr(r.dqReason, 80), time: cleanNum(r.time, 0, 0, 999),
+      proc: cleanInt(r.proc, 0, 0, 20), procReasons: cleanArr(r.procReasons, 20).map(x => cleanStr(x, 80)),
+      rows: st.targets.map((t, i) => row(Array.isArray(r.rows) ? r.rows[i] : null)),
+      signed: { ro: !!(r.signed && r.signed.ro), shooter: !!(r.signed && r.signed.shooter) },
+      result: r.result && typeof r.result === "object" ? { ok: !!r.result.ok, errors: cleanArr(r.result.errors, 80).map(x => cleanStr(x, 200)), secs: cleanInt(r.result.secs, 0, 0, 36000) } : null
+    } : null;
+    const truth = {}, entries = {};
+    stages.forEach((st, si) => shooters.forEach((sh, hi) => {
+      const k = si + "|" + hi;
+      truth[k] = rec(raw.truth[k], st) || stGenTruth(st);
+      const e = rec(raw.entries && raw.entries[k], st);
+      if (e) entries[k] = e;
+    }));
+    return { created: cleanStr(raw.created, 40), stages, shooters, truth, entries };
+  } catch (e) { return null; }
+}
+
+// ----- Handzeichen -----
+
+const ST_SKIN = "#EFC39B", ST_LINE = "#9A6440", ST_NAIL = "#F8E2CE", ST_CREASE = "#B97C54", ST_SLEEVE = "#3F4650";
+
+function stFinger(x, y, w, L) {
+  return `<rect x="${x}" y="${y - L}" width="${w}" height="${L + 4}" rx="${w / 2}" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1.2"/>` +
+    `<rect x="${x + 2.2}" y="${y - L + 2.5}" width="${w - 4.4}" height="9" rx="3" fill="${ST_NAIL}" stroke="${ST_CREASE}" stroke-width=".6"/>` +
+    `<path d="M${x + 2.5} ${y - L * 0.42}h${w - 5}M${x + 2.5} ${y - L * 0.72}h${w - 5}" stroke="${ST_CREASE}" stroke-width=".8" fill="none"/>`;
+}
+
+// o: { ext: ["i","m","r","p"], spread, thumb: "in"|"out"|"open", pinkySide, rot, mirror }
+function stHand(o) {
+  const ext = o.ext || [];
+  const F = o.thumb === "open" ? { i: [-23, 56], m: [-11, 62], r: [1, 58], p: [13, 48] } : { i: [-23, 52], m: [-11, 58], r: [1, 52], p: [13, 42] };
+  const spread = o.spread ? { i: -13, m: 11 } : {};
+  const up = (k) => ext.includes(k) && !(k === "p" && o.pinkySide);
+  let s = `<g transform="${o.mirror ? "scale(-1,1) " : ""}rotate(${o.rot || 0})">`;
+  s += `<rect x="-23" y="40" width="46" height="34" rx="4" fill="${ST_SLEEVE}"/>`;
+  s += `<rect x="-18" y="18" width="36" height="28" rx="8" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1.2"/>`;
+  for (const k of ["i", "m", "r", "p"]) if (up(k)) s += `<g transform="rotate(${spread[k] || 0} ${F[k][0] + 5.5} -14)">${stFinger(F[k][0], -16, 11, F[k][1])}</g>`;
+  if (o.pinkySide) s += `<g transform="rotate(80 18 -14)">${stFinger(12, -14, 11, 44)}</g>`;
+  if (o.thumb === "out") s += `<g transform="rotate(-90 -22 2)">${stFinger(-29, 2, 13, 36)}</g>`;
+  if (o.thumb === "open") s += `<g transform="rotate(-55 -20 12)">${stFinger(-27, 14, 13, 40)}</g>`;
+  s += `<rect x="-27" y="-22" width="54" height="50" rx="15" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1.2"/>`;
+  for (const k of ["i", "m", "r", "p"]) if (!ext.includes(k)) s += `<rect x="${F[k][0]}" y="-27" width="11" height="17" rx="5.5" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1"/>`;
+  for (const k of ["i", "m", "r", "p"]) if (up(k)) s += `<rect x="${F[k][0] + 0.6}" y="-20" width="9.8" height="8" fill="${ST_SKIN}"/>`;
+  if (!o.thumb || o.thumb === "in") s += `<rect x="-25" y="-4" width="34" height="13" rx="6.5" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1" transform="rotate(-12 -8 2)"/><rect x="1" y="-3" width="7" height="8" rx="3" fill="${ST_NAIL}" stroke="${ST_CREASE}" stroke-width=".6" transform="rotate(-12 -8 2)"/>`;
+  s += `<path d="M-14 16q14 5 28 0" stroke="${ST_CREASE}" stroke-width=".8" fill="none"/>`;
+  return s + "</g>";
+}
+
+const ST_FIST = {};
+const ST_OPEN = { ext: ["i", "m", "r", "p"], thumb: "open" };
+
+// Handzeichen-Abfolge für die Treffer eines Papierziels. side: Richtung für „seitlich“
+function stSignFrames(sig, side) {
+  const m = side === "l";
+  const V = (rot, mirror) => ({ ext: ["i", "m"], spread: true, rot, mirror });
+  const idx = (rot, mirror) => ({ ext: ["i"], rot, mirror });
+  switch (sig) {
+    case "AA": return [V(0)];
+    case "CC": return [V(90, m)];
+    case "DD": return [V(180)];
+    case "AC": return [{ ext: ["i"], thumb: "out", rot: 90, mirror: m }];
+    case "CD": return [{ ext: ["i"], thumb: "out", rot: 180, mirror: m }];
+    case "AD": return [{ ext: ["p"], pinkySide: true, thumb: "out", rot: 90, mirror: m }];
+    case "AM": return [idx(0), ST_FIST];
+    case "CM": return [idx(90, m), ST_FIST];
+    case "DM": return [idx(180), ST_FIST];
+    case "MM": return [ST_FIST, ST_OPEN, ST_FIST];
+    case "A": return [idx(0)];
+    case "C": return [idx(90, m)];
+    case "D": return [idx(180)];
+    case "M": return [ST_FIST];
+    default: return [];
+  }
+}
+
+function stSignSvg(frames) {
+  if (!frames.length) return "";
+  const w = frames.length * 180 - 10;
+  return `<svg class="st-hands" viewBox="-85 -92 ${w} 184" role="img" aria-label="Handzeichen">` + frames.map((f, i) =>
+    `<g transform="translate(${i * 180} 0)">${stHand(f)}</g>` +
+    (i < frames.length - 1 ? `<path d="M${i * 180 + 82} 0h16m-6 -6l6 6l-6 6" stroke="#888780" stroke-width="2.5" fill="none"/>` : "")).join("") + "</svg>";
+}
+
+function stSteelSvg(hits, total) {
+  const w = total * 70;
+  let g = "";
+  for (let i = 0; i < total; i++) {
+    const x = i * 70;
+    g += i < hits
+      ? `<g transform="translate(${x} 52) rotate(-80)"><rect x="-5" y="-60" width="10" height="34" rx="3" fill="#8a8f98"/><circle cx="0" cy="-70" r="13" fill="#8a8f98"/></g>`
+      : `<rect x="${x - 5}" y="-4" width="10" height="56" rx="3" fill="#8a8f98"/><circle cx="${x}" cy="-18" r="19" fill="#8a8f98"/>`;
+  }
+  return `<svg class="st-hands st-steel" viewBox="-45 -50 ${w + 20} 115" role="img" aria-label="${hits} von ${total} Stahlzielen gefallen"><rect x="-40" y="52" width="${w + 10}" height="7" rx="2" fill="#6b5a45"/>${g}</svg>`;
+}
+
+function stRowSig(row) {
+  const order = ["a", "c", "d", "m"];
+  let sig = "";
+  for (const k of order) sig += ST_KEY_LABEL[k].repeat(row[k]);
+  return sig;
+}
+
+function stRowText(row) {
+  const parts = [];
+  for (const k of ["a", "c", "d", "m", "npm", "ns"]) if (row[k]) parts.push(`${row[k] > 1 ? row[k] + "× " : ""}${{ a: "Alpha", c: "Charlie", d: "Delta", m: "Mike", npm: "No Penalty Miss", ns: "No-Shoot" }[k]}`);
+  return parts.join(", ") || "–";
+}
+
+// Ansage-Schritte: Zeit, jedes Ziel, Procedurals
+function stCalls(stage, truth) {
+  if (truth.dq) return [{ type: "dq" }];
+  const calls = [{ type: "time" }];
+  stage.targets.forEach((t, i) => calls.push({ type: "target", i, side: stChance(0.5) ? "r" : "l" }));
+  if (truth.proc) calls.push({ type: "proc" });
+  calls.push({ type: "end" });
+  return calls;
+}
+
+function stCallHtml(stage, truth, call, level) {
+  const showText = level === "lernen";
+  if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-text">Disqualifikation – ${escapeHtml(truth.dqReason)}</div>`;
+  if (call.type === "time") return `<div class="st-call-label">Zeit am Timer</div><div class="st-lcd">${truth.time.toFixed(2)}</div>`;
+  if (call.type === "proc") return `<div class="st-call-label">RO sagt an</div><div class="st-call-say">„${truth.proc === 1 ? "Ein Procedural" : truth.proc + " Procedurals"} – ${escapeHtml(truth.procReasons.join(", "))}“</div>`;
+  if (call.type === "end") return `<div class="st-call-label">Alle Ziele angesagt</div><div class="st-call-text">Jetzt prüfen und auf <strong>Review</strong> tippen.</div>`;
+  const t = stage.targets[call.i], row = truth.rows[call.i];
+  let visual = "", say = [];
+  if (t.kind === "steel") visual = stSteelSvg(row.a, t.count);
+  else {
+    const sig = stRowSig(row);
+    visual = stSignSvg(stSignFrames(sig, call.side));
+    if (sig === "MM") say.push("zwei Mike");
+    if (row.npm) say.push(row.npm > 1 ? "zwei No Penalty Miss" : "No Penalty Miss");
+  }
+  if (row.ns) say.push(row.ns > 1 ? `${row.ns} No-Shoot` : "No-Shoot!");
+  return `<div class="st-call-label">${t.kind === "steel" ? `Stahl (${t.count} Ziel${t.count === 1 ? "" : "e"})` : "Ziel " + escapeHtml(t.label)}</div>
+    ${visual}
+    ${say.length ? `<div class="st-call-say">„${escapeHtml(say.join(" – "))}“</div>` : ""}
+    ${showText ? `<div class="st-call-text">${t.kind === "steel" ? `${row.a} von ${t.count} gefallen${row.m ? ` – ${row.m} steht = ${row.m} Mike` : ""}` : escapeHtml(stRowText(row))}</div>` : ""}`;
+}
+
+function stSpeakCall(stage, truth, call) {
+  if (!stStats.voice || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
+  let text = "";
+  if (call.type === "dq") text = "Stop!";
+  else if (call.type === "time") text = "Zeit " + truth.time.toFixed(2).replace(".", " Komma ");
+  else if (call.type === "proc") text = (truth.proc === 1 ? "Ein Procedural, " : truth.proc + " Procedurals, ") + truth.procReasons.join(", ");
+  else if (call.type === "target") {
+    const row = truth.rows[call.i], bits = [];
+    if (stRowSig(row) === "MM") bits.push("zwei Mike");
+    if (row.npm) bits.push("No Penalty Miss");
+    if (row.ns) bits.push("No-Shoot");
+    text = bits.join(", ");
+  }
+  if (!text) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "de-AT";
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* Sprachausgabe nicht verfügbar */ }
+}
+
+// ----- Eingabe wie in PractiScore 2 -----
+
+function stCap(t) { return t.kind === "steel" ? t.count : 2; }
+function stRowTotal(row) { return ST_HIT_KEYS.reduce((n, k) => n + row[k], 0); }
+
+// Stahlzeile (alle Stahlziele in einer Zeile): vorbelegt mit allen Treffern.
+// M tippen macht aus einem Treffer einen Miss, A tippen wieder einen Treffer.
+function stSteelRow(t) { return { ...stEmptyRow(), a: t.count }; }
+function stEffRow(row) { return row; }
+
+// Antippen wie in PractiScore 2: A füllt ein leeres Ziel (A2), sonst +1 je Spalte.
+// Zu viele Treffer sind möglich und färben die Zeile rot. Stahl: A zählt rückwärts.
+// Löschen geht durch Gedrückthalten.
+function stTap(row, key, t) {
+  if (key === "ns") { if (row.ns >= 9) return false; row.ns++; return true; }
+  if (key === "npm") { if (!t.npm && t.kind !== "steel") return false; row.npm++; return true; }
+  if (t.kind === "steel") {
+    if (key !== "a" && key !== "m") return false;
+    const other = key === "a" ? "m" : "a";
+    if (row.a + row.m < t.count) { row[key]++; return true; }
+    if (row[other] > 0) { row[other]--; row[key]++; return true; }
+    return false;
+  }
+  if (key === "a" && stRowTotal(row) === 0) { row.a = 2; return true; }
+  if (row[key] >= 9) return false;
+  row[key]++;
+  return true;
+}
+
+function stRowState(row, t) {
+  const n = stRowTotal(row), cap = stCap(t);
+  return n === cap ? "done" : n > cap ? "over" : "";
+}
+
+function stEntryComplete(entry, stage) {
+  if (entry.dq || entry.dnf) return true;
+  return entry.time > 0 && stage.targets.every((t, i) => stRowState(entry.rows[i], t) === "done");
+}
+
+function stSum(entry, stage, k) { return entry.rows.reduce((n, r, i) => n + stEffRow(r, stage.targets[i])[k], 0); }
+
+function stScore(entry, major, stage) {
+  if (entry.dq || entry.dnf) return { points: 0, hf: 0 };
+  const sum = (k) => stSum(entry, stage, k);
+  const points = calcIpscPoints(sum("a"), sum("c"), sum("d"), sum("m"), sum("ns"), entry.proc, major);
+  return { points, hf: calcHitFactor(points, entry.time) };
+}
+
+// Vergleich Eingabe ↔ Ansage. Liefert Fehlertexte und Fehlerkategorien für die Statistik.
+function stCompare(stage, truth, entry) {
+  const errors = [], cats = [];
+  if (truth.dq !== entry.dq) {
+    errors.push(truth.dq ? `DQ nicht eingetragen (${truth.dqReason})` : "DQ eingetragen, obwohl keine Disqualifikation angesagt wurde");
+    cats.push("DQ");
+    return { errors, cats, wrongTargets: 0 };
+  }
+  if (truth.dq) return { errors, cats, wrongTargets: 0 };
+  if (entry.dnf) { errors.push("DNF/0.0 gewählt, obwohl die Stage normal geschossen wurde"); cats.push("DNF"); return { errors, cats, wrongTargets: stage.targets.length }; }
+  if (Math.abs(entry.time - truth.time) > 0.001) { errors.push(`Zeit: ${entry.time.toFixed(2)} statt ${truth.time.toFixed(2)}`); cats.push("Zeit"); }
+  if (entry.proc !== truth.proc) { errors.push(`Procedurals: ${entry.proc} statt ${truth.proc}`); cats.push("Procedural"); }
+  let wrongTargets = 0;
+  stage.targets.forEach((t, i) => {
+    const want = stEffRow(truth.rows[i], t), got = stEffRow(entry.rows[i], t);
+    const keys = ST_COLS.map(c => c[0]).filter(k => want[k] !== got[k]);
+    if (!keys.length) return;
+    wrongTargets++;
+    const fmt = (r) => ST_COLS.filter(([k]) => r[k]).map(([k, l]) => `${r[k] > 1 ? r[k] : ""}${l}`).join(" ") || "nichts";
+    errors.push(`${t.kind === "steel" ? "Stahl" : "Ziel " + t.label}: eingegeben ${fmt(got)}, richtig ${fmt(want)}`);
+    if (keys.includes("ns")) cats.push("NS");
+    const hitKeys = keys.filter(k => k !== "ns");
+    const less = hitKeys.filter(k => got[k] < want[k]).map(k => ST_KEY_LABEL[k]);
+    const more = hitKeys.filter(k => got[k] > want[k]).map(k => ST_KEY_LABEL[k]);
+    if (less.length && more.length) cats.push(`${less[0]} als ${more[0]}`);
+    else if (less.length) cats.push(`${less[0]} vergessen`);
+    else if (more.length) cats.push(`${more[0]} zu viel`);
+  });
+  return { errors, cats, wrongTargets };
+}
+
+// ----- Oberfläche -----
+
+function initScorerTrainer() {
+  stStats = sanitizeStStats(loadJSON(ST_STATS_KEY, null));
+  stSession = sanitizeStSession(loadJSON(ST_SESSION_KEY, null));
+  const overlayEl = document.getElementById("st-overlay");
+  document.getElementById("st-btn").addEventListener("click", openScorerTrainer);
+  document.getElementById("st-close").addEventListener("click", closeScorerTrainer);
+  overlayEl.addEventListener("click", (e) => { if (e.target === overlayEl) closeScorerTrainer(); });
+  const box = document.getElementById("st-content");
+  box.addEventListener("click", handleStClick);
+  box.addEventListener("input", handleStInput);
+  const cancelHold = () => {
+    clearTimeout(tmHoldTimer); tmHoldTimer = null;
+    box.querySelectorAll(".holding").forEach(el => el.classList.remove("holding"));
+  };
+  box.addEventListener("pointerdown", (e) => {
+    tmSuppressClick = false;
+    const btn = e.target.closest(".ps2-cell[data-action=st-tap], .ps2-tn");
+    if (!btn) return;
+    cancelHold();
+    btn.classList.add("holding");
+    tmHoldTimer = setTimeout(() => { tmHoldTimer = null; tmSuppressClick = true; stLongPress(btn); }, TM_HOLD_MS);
+  });
+  for (const ev of ["pointerup", "pointercancel", "pointerout"]) box.addEventListener(ev, cancelHold);
+  box.addEventListener("contextmenu", (e) => { if (e.target.closest(".ps2-cell, .ps2-tn")) e.preventDefault(); });
+}
+
+function openScorerTrainer() {
+  if (!stState) stState = { view: "home" };
+  renderSt();
+  const overlayEl = document.getElementById("st-overlay");
+  if (overlayEl.classList.contains("hidden")) { overlayEl.classList.remove("hidden"); lockBodyScroll(); }
+}
+
+function closeScorerTrainer() {
+  const overlayEl = document.getElementById("st-overlay");
+  if (!overlayEl || overlayEl.classList.contains("hidden")) return;
+  stStopCalls();
+  overlayEl.classList.add("hidden");
+  unlockBodyScroll();
+}
+
+function stGo(view, extra = {}) {
+  if (view !== "score") stStopCalls();
+  stState = { ...stState, ...extra, view };
+  renderSt();
+  const panel = document.querySelector("#st-overlay .detail-panel");
+  if (panel) panel.scrollTop = 0;
+}
+
+function stStopCalls() { clearTimeout(stTimer); stTimer = null; }
+
+function renderSt() {
+  const v = stState.view;
+  if (v !== "home" && v !== "stats" && !stSession) stState.view = "home";
+  ({ home: stRenderHome, stages: stRenderStages, squads: stRenderSquads, shooters: stRenderShooters, score: stRenderScore, review: stRenderReview, sign: stRenderSign, result: stRenderResult, stats: stRenderStats })[stState.view]();
+}
+
+function stHeader(title, opts = {}) {
+  return `<div class="ps2-top">
+      ${opts.back ? `<button type="button" class="ps2-back" data-action="${opts.back}" aria-label="Zurück">‹</button>` : `<span></span>`}
+      <span class="ps2-top-title">${opts.small ? escapeHtml(opts.small) : ""}</span>
+      ${opts.pill ? `<span class="ps2-pill">${opts.pill}</span>` : ""}
+    </div>
+    ${title ? `<h2 class="ps2-title">${escapeHtml(title)}</h2>` : ""}`;
+}
+
+function stShooterName(sh) { return `${sh.last}, ${sh.first}`; }
+function stShooterTag(sh) { return `(${sh.div}/${sh.major ? "Maj" : "Min"}${sh.cat ? "/" + sh.cat : ""})`; }
+function stScoredCount(si) { return stSession.shooters.filter((_, hi) => stSession.entries[si + "|" + hi]).length; }
+
+function stRenderHome() {
+  const box = document.getElementById("st-content");
+  const s = stStats;
+  const total = stSession ? stSession.stages.length * stSession.shooters.length : 0;
+  const done = stSession ? Object.keys(stSession.entries).length : 0;
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("Scorer-Training")}
+    <p class="ps2-hint">Übe das Werten wie mit PractiScore 2: Der RO sagt die Zeit an und zeigt die Treffer mit Handzeichen, du tippst sie ein. Alles nur zum Üben, nichts wird als Ergebnis gespeichert.</p>
+    <div class="ps2-group">Stufe</div>
+    <div class="rq-chips">${Object.entries(ST_LEVELS).map(([k, l]) => `<button type="button" class="rq-chip${s.level === k ? " active" : ""}" data-action="st-level" data-value="${k}">${l.label}</button>`).join("")}</div>
+    <p class="ps2-hint">${escapeHtml(ST_LEVELS[s.level].hint)}</p>
+    <label class="own-toggle ps2-toggle"><input type="checkbox" data-action="st-voice"${s.voice ? " checked" : ""}> Sprachausgabe (Zeit, No-Shoot, Procedurals)</label>
+    <div class="ps2-menu">
+      ${stSession ? `<button type="button" class="ps2-menu-item" data-action="st-enter"><span class="ps2-ico">▦</span><span>Enter Scores<small>${done}/${total} gewertet</small></span></button>
+      <div class="ps2-menu-item ps2-static"><span class="ps2-ico">👥</span><span>Shooters/Squads<small>${stSession.shooters.length} Schützen; 1 Squad</small></span></div>
+      <div class="ps2-menu-item ps2-static"><span class="ps2-ico">✎</span><span>Stages<small>${stSession.stages.map(st => `${ST_COURSES[st.type].label} (${st.rounds} Schuss)`).join(" · ")}</small></span></div>` : ""}
+      <button type="button" class="ps2-menu-item" data-action="st-new"><span class="ps2-ico">↻</span><span>${stSession ? "Neues Übungsmatch" : "Übungsmatch starten"}<small>2 zufällige Stages, 1–3 Schützen</small></span></button>
+      <button type="button" class="ps2-menu-item" data-action="st-stats"><span class="ps2-ico">☆</span><span>Auswertung<small>${s.attempts ? `${s.attempts} Wertungen, ${Math.round(s.perfect / s.attempts * 100)} % fehlerfrei` : "noch keine Wertungen"}</small></span></button>
+    </div>
+    <details class="ps2-legend"><summary>Spickzettel: Handzeichen &amp; Punkte</summary>${stLegendHtml()}</details>
+  </div>`;
+}
+
+function stLegendHtml() {
+  const items = [["AA", "Double Alpha"], ["CC", "Double Charlie"], ["DD", "Double Delta"], ["AC", "Alpha + Charlie"], ["CD", "Charlie + Delta"], ["AD", "Alpha + Delta"], ["M", "Mike (Faust)"], ["AM", "Alpha + Mike"], ["MM", "Double Mike"]];
+  return `<div class="st-legend">${items.map(([sig, label]) => `<div class="st-legend-item">${stSignSvg(stSignFrames(sig, "r"))}<span>${label}</span></div>`).join("")}</div>
+    <p class="ps2-hint">No-Shoot, No Penalty Miss und Procedurals sagt der RO an. Stahl siehst du selbst: Die Stahlzeile ist mit allen Treffern vorbelegt, für jedes stehende Ziel einmal M antippen.<br>Punkte Minor/Major: A 5/5 · C 3/4 · D 1/2 · Miss, No-Shoot, Procedural je −10.</p>`;
+}
+
+function stRenderStages() {
+  const box = document.getElementById("st-content");
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("Stages", { back: "st-home" })}
+    ${stSession.stages.map((st, si) => `<button type="button" class="ps2-item" data-action="st-stage" data-index="${si}">
+      <span class="ps2-item-title">${st.name}</span>
+      <span class="ps2-item-sub">${stScoredCount(si)}/${stSession.shooters.length} shooters scored · ${ST_COURSES[st.type].label}, ${st.rounds} Schuss</span>
+    </button>`).join("")}
+  </div>`;
+}
+
+function stSquadBar(si) {
+  const n = stScoredCount(si), all = stSession.shooters.length;
+  return n === all ? " ps2-bar-green" : n ? " ps2-bar-red" : "";
+}
+
+function stStageTabs(si, action) {
+  return `<div class="ps2-tabs">${stSession.stages.map((st, i) => `<button type="button" class="ps2-tab${i === si ? " active" : ""}" data-action="${action}" data-index="${i}">${st.name}</button>`).join("")}</div>`;
+}
+
+function stRenderSquads() {
+  const box = document.getElementById("st-content");
+  const si = stState.stage, n = stScoredCount(si), all = stSession.shooters.length;
+  box.innerHTML = `<div class="ps2">
+    ${stHeader(stSession.stages[si].name, { back: "st-enter" })}
+    ${stStageTabs(si, "st-stage")}
+    <button type="button" class="ps2-item${stSquadBar(si)}" data-action="st-squad"><span class="ps2-item-title">Squad 1</span><span class="ps2-item-sub">${n}/${all} scored</span></button>
+    <button type="button" class="ps2-item${stSquadBar(si)}" data-action="st-squad"><span class="ps2-item-title">All Shooters</span><span class="ps2-item-sub">${n}/${all} scored</span></button>
+  </div>`;
+}
+
+function stRenderShooters() {
+  const box = document.getElementById("st-content");
+  const si = stState.stage;
+  box.innerHTML = `<div class="ps2">
+    ${stHeader(stSession.stages[si].name, { back: "st-back-squads", pill: `${stScoredCount(si)}/${stSession.shooters.length}` })}
+    ${stStageTabs(si, "st-stage-shooters")}
+    ${stSession.shooters.map((sh, hi) => {
+      const e = stSession.entries[si + "|" + hi];
+      const st = stSession.stages[si];
+      const sc = e ? stScore(e, sh.major, st) : null;
+      const status = e
+        ? `<span class="ps2-hf">HF: ${sc.hf.toFixed(4)}${e.signed && e.signed.shooter ? ' <span class="ps2-s">S</span>' : ""}</span><span>Time: ${e.dq ? "DQ" : e.time.toFixed(2)}</span><span class="ps2-mark ${e.result && e.result.ok ? "ok" : "bad"}">${e.result && e.result.ok ? "✓ fehlerfrei" : `✗ ${e.result ? e.result.errors.length : 0} Fehler`}</span>`
+        : "Incomplete";
+      return `<button type="button" class="ps2-item${e ? (e.result && e.result.ok ? " ps2-bar-green" : " ps2-bar-red") : ""}" data-action="st-shooter" data-index="${hi}">
+        <span class="ps2-item-title ps2-dimname">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></span>
+        <span class="ps2-item-sub ps2-item-row">${status}</span>
+      </button>`;
+    }).join("")}
+    <p class="ps2-hint">Tipp: Antippen startet die Wertung. Ist ein Schütze schon gewertet, siehst du dort die Auswertung.</p>
+  </div>`;
+}
+
+function stKey() { return stState.stage + "|" + stState.shooter; }
+
+function stRenderScore() {
+  const box = document.getElementById("st-content");
+  const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
+  const truth = stSession.truth[stKey()];
+  if (!stState.draft) stState.draft = { time: 0, proc: 0, dq: false, dnf: false, rows: st.targets.map(t => t.kind === "steel" ? stSteelRow(t) : stEmptyRow()), signed: { ro: false, shooter: false } };
+  const d = stState.draft;
+  const complete = stEntryComplete(d, st);
+  const started = stState.callIdx !== undefined && stState.callIdx !== null;
+  const rowHtml = (t, i) => {
+    const row = d.rows[i], cap = stCap(t), steel = t.kind === "steel";
+    return `<tr class="${stRowState(row, t)}">
+      <th><button type="button" class="ps2-tn" data-index="${i}" aria-label="${escapeHtml(t.label)} – gedrückt halten zum Leeren">${escapeHtml(t.label).replace(" ", "<br>")}</button></th>
+      ${ST_COLS.map(([k, l]) => {
+        if (steel && ["c", "d"].includes(k)) return "<td></td>";
+        if (k === "npm" && !t.npm && !steel) return `<td><span class="ps2-cell ps2-off">NPM</span></td>`;
+        const v = row[k];
+        const label = k === "a" ? `A${cap}` : l;
+        return `<td><button type="button" class="ps2-cell${v ? " on" : ""}" data-action="st-tap" data-index="${i}" data-key="${k}" aria-label="${l} ${escapeHtml(t.label)}: ${v}">${v || label}</button></td>`;
+      }).join("")}
+    </tr>`;
+  };
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("", { back: "st-back-shooters", pill: `${stScoredCount(stState.stage)}/${stSession.shooters.length}` })}
+    <div class="st-call${started ? "" : " st-call-idle"}" aria-live="polite">${stCallCardInner()}</div>
+    <h2 class="ps2-name">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
+    <div class="ps2-sub">${st.name}</div>
+    ${d.dq ? `<div class="ps2-flag">DQ eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
+    ${d.dnf ? `<div class="ps2-flag">DNF/0.0 eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
+    <label class="ps2-row"><span>Time</span><input id="st-time" type="text" inputmode="numeric" autocomplete="off" value="${d.time.toFixed(2)}" aria-label="Zeit, nur Ziffern: 1551 = 15.51"></label>
+    <div class="ps2-row"><span>Procedurals/Warnings</span><span class="ps2-proc"><b id="st-proc">${d.proc}</b>
+      <button type="button" class="ps2-pm" data-action="st-proc" data-delta="-1" aria-label="Procedural weniger">−</button>
+      <button type="button" class="ps2-pm" data-action="st-proc" data-delta="1" aria-label="Procedural mehr">+</button></span></div>
+    <table class="ps2-grid">
+      <thead><tr><th>T#</th>${ST_COLS.map(([, l]) => `<th>${l}</th>`).join("")}</tr></thead>
+      <tbody>${st.targets.map(rowHtml).join("")}</tbody>
+    </table>
+    <p class="ps2-hint" id="st-hint">Antippen: A füllt das leere Ziel (A2), sonst +1 · Stahl ist mit allen Treffern vorbelegt, M tippen macht aus einem Treffer einen Miss · gedrückt halten: Feld löschen · Zielnummer halten: Ziel zurücksetzen</p>
+    <div class="ps2-bottom">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-dq">DQ</button>
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-dnf">DNF/0.0</button>
+      <button type="button" class="ps2-btn ${complete ? "ps2-blue" : "ps2-red"}" data-action="st-review">Review</button>
+    </div>
+  </div>`;
+}
+
+function stCallCardInner() {
+  const st = stSession.stages[stState.stage], truth = stSession.truth[stKey()];
+  const started = stState.callIdx !== undefined && stState.callIdx !== null;
+  if (!started) return `<div class="st-call-label">Schütze ist bereit</div><button type="button" class="ps2-btn ps2-blue st-start" data-action="st-start">▶ Start</button><div class="st-call-text">Der RO sagt danach die Zeit an und geht die Ziele durch.</div>`;
+  const calls = stState.calls, level = stStats.level;
+  const nav = level === "lernen" ? `<div class="st-call-nav">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-call-prev"${stState.callIdx === 0 ? " disabled" : ""}>‹ Zurück</button>
+      <span>${stState.callIdx + 1}/${calls.length}</span>
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-call-next"${stState.callIdx >= calls.length - 1 ? " disabled" : ""}>Weiter ›</button>
+    </div>` : `<div class="st-call-nav"><span>${stState.callIdx + 1}/${calls.length}</span></div>`;
+  return stCallHtml(st, truth, calls[stState.callIdx], level) + nav;
+}
+
+function stScheduleCall() {
+  stStopCalls();
+  const auto = ST_LEVELS[stStats.level].auto;
+  if (!auto || stState.view !== "score") return;
+  const calls = stState.calls;
+  if (stState.callIdx >= calls.length - 1) return;
+  const cur = calls[stState.callIdx];
+  const wait = cur.type === "time" ? auto + 1200 : cur.type === "proc" || cur.type === "dq" ? auto + 1500 : auto;
+  stTimer = setTimeout(() => { stState.callIdx++; stUpdateCall(); stScheduleCall(); }, wait);
+}
+
+// Nur die Ansage-Karte neu zeichnen, damit Eingaben und Fokus erhalten bleiben
+function stUpdateCall() {
+  const card = document.querySelector("#st-content .st-call");
+  if (!card || stState.view !== "score") return;
+  card.innerHTML = stCallCardInner();
+  stSpeakCall(stSession.stages[stState.stage], stSession.truth[stKey()], stState.calls[stState.callIdx]);
+}
+
+function stRenderReview() {
+  const box = document.getElementById("st-content");
+  const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
+  const d = stState.draft;
+  const sum = (k) => stSum(d, st, k);
+  const sc = stScore(d, sh.major, st);
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, "0");
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("", { back: "st-back-score", pill: `${stScoredCount(stState.stage)}/${stSession.shooters.length}` })}
+    <h2 class="ps2-name">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
+    <div class="ps2-sub">${st.name}</div>
+    <table class="ps2-review">
+      <thead><tr><th colspan="2">${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}</th></tr></thead>
+      <tbody>
+        ${d.dq ? `<tr><td>DQ</td><td>ja</td></tr>` : d.dnf ? `<tr><td>DNF</td><td>0.0</td></tr>` : ""}
+        ${ST_COLS.map(([k, l]) => `<tr><td>${l}</td><td>${sum(k)}</td></tr>`).join("")}
+        <tr><td>Proc</td><td>${d.proc}</td></tr>
+        <tr class="ps2-review-time"><td>Time</td><td>${d.time.toFixed(2)}</td></tr>
+        <tr><td>HF</td><td>${sc.hf.toFixed(4)}</td></tr>
+      </tbody>
+    </table>
+    <div class="ps2-review-btns">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-back-score">Back</button>
+      <button type="button" class="ps2-btn ps2-grey${d.signed.ro ? " ps2-signed" : ""}" data-action="st-sign" data-who="ro">RO${d.signed.ro ? " ✓" : ""}</button>
+      <button type="button" class="ps2-btn ps2-grey${d.signed.shooter ? " ps2-signed" : ""}" data-action="st-sign" data-who="shooter">Shooter${d.signed.shooter ? " ✓" : ""}</button>
+      <button type="button" class="ps2-btn ps2-blue" data-action="st-approve">Approve</button>
+    </div>
+  </div>`;
+}
+
+// Unterschrift wie in PractiScore 2 (wird nur angezeigt, nicht gespeichert)
+function stRenderSign() {
+  const box = document.getElementById("st-content");
+  const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
+  const d = stState.draft, sum = (k) => stSum(d, st, k), sc = stScore(d, sh.major, st);
+  const line = ["a", "c", "d", "m", "ns", "npm"].filter(k => sum(k)).map(k => `<b>${ST_KEY_LABEL[k]}:</b>${sum(k)}`).join(" ");
+  box.innerHTML = `<div class="ps2">
+    <div class="ps2-top"><button type="button" class="ps2-back" data-action="st-back-review" aria-label="Zurück">‹</button><span class="ps2-top-title ps2-sign-title">${stState.signWho === "ro" ? "RO Signature" : "Shooter Signature"}</span></div>
+    <div class="ps2-sign-info">${st.name}<br>${escapeHtml(stShooterName(sh))} ${stShooterTag(sh)}<br>${line} <b>Time:</b>${d.time.toFixed(2)} <b>HF:</b>${sc.hf.toFixed(4)}</div>
+    <canvas id="st-sign" class="ps2-sign" width="700" height="700" aria-label="Unterschriftsfeld"></canvas>
+    <div class="ps2-bottom ps2-bottom-2">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-sign-clear">Clear</button>
+      <button type="button" class="ps2-btn ps2-blue" data-action="st-sign-save">Save</button>
+    </div>
+  </div>`;
+  const cv = document.getElementById("st-sign");
+  const ctx = cv.getContext && cv.getContext("2d");
+  if (!ctx) return;
+  ctx.lineWidth = 9; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#3a55e0";
+  let drawing = false;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.addEventListener("pointerdown", (e) => { drawing = true; stState.signInk = true; cv.setPointerCapture && cv.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); });
+  cv.addEventListener("pointermove", (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke(); e.preventDefault(); });
+  const end = () => { drawing = false; };
+  cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
+}
+
+function stApprove() {
+  const st = stSession.stages[stState.stage];
+  const key = stKey(), truth = stSession.truth[key], d = stState.draft;
+  const cmp = stCompare(st, truth, d);
+  const secs = stState.startedAt ? Math.round((Date.now() - stState.startedAt) / 1000) : 0;
+  stSession.entries[key] = { ...d, rows: d.rows.map(r => ({ ...r })), result: { ok: !cmp.errors.length, errors: cmp.errors, secs } };
+  saveStSession();
+  const s = stStats;
+  s.attempts++;
+  s.targets += st.targets.length;
+  s.wrongTargets += cmp.wrongTargets;
+  s.secs += secs;
+  if (!cmp.errors.length) { s.perfect++; s.streak++; s.bestStreak = Math.max(s.bestStreak, s.streak); }
+  else s.streak = 0;
+  for (const c of cmp.cats) s.errors[c] = (s.errors[c] || 0) + 1;
+  saveStStats();
+  stGo("result");
+}
+
+function stRenderResult() {
+  const box = document.getElementById("st-content");
+  const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
+  const key = stKey(), e = stSession.entries[key], truth = stSession.truth[key];
+  const ok = e.result.ok;
+  const next = stNextOpen();
+  const sc = stScore(truth, sh.major, st);
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("", { back: "st-back-shooters" })}
+    <div class="st-result ${ok ? "ok" : "bad"}">
+      <div class="st-result-big">${ok ? "✓ Fehlerfrei gewertet" : `✗ ${e.result.errors.length} Fehler`}</div>
+      <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name} · ${e.result.secs ? `${e.result.secs} s für die Wertung` : ""}</div>
+    </div>
+    ${ok ? "" : `<ul class="st-errors">${e.result.errors.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`}
+    <p class="ps2-hint">Richtige Wertung: ${truth.dq ? `DQ (${escapeHtml(truth.dqReason)})` : `${truth.time.toFixed(2)} s, ${sc.points} Punkte, HF ${sc.hf.toFixed(4)}`}${stStats.streak > 1 ? ` · Serie: ${stStats.streak} fehlerfrei in Folge` : ""}</p>
+    <div class="ps2-bottom ps2-bottom-2">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-back-shooters">Schützenliste</button>
+      ${next ? `<button type="button" class="ps2-btn ps2-blue" data-action="st-next" data-stage="${next[0]}" data-index="${next[1]}">Nächster Schütze ›</button>`
+        : `<button type="button" class="ps2-btn ps2-blue" data-action="st-new">Neues Übungsmatch</button>`}
+    </div>
+  </div>`;
+}
+
+function stNextOpen() {
+  const order = [];
+  stSession.stages.forEach((_, si) => stSession.shooters.forEach((_, hi) => order.push([si, hi])));
+  const cur = order.findIndex(([si, hi]) => si === stState.stage && hi === stState.shooter);
+  return order.slice(cur + 1).concat(order.slice(0, cur)).find(([si, hi]) => !stSession.entries[si + "|" + hi]) || null;
+}
+
+function stRenderStats() {
+  const box = document.getElementById("st-content");
+  const s = stStats;
+  const top = Object.entries(s.errors).sort((a, b) => b[1] - a[1]).slice(0, 6);
+  const pct = (a, b) => b ? Math.round(a / b * 100) : 0;
+  box.innerHTML = `<div class="ps2">
+    ${stHeader("Auswertung", { back: "st-home" })}
+    ${s.attempts ? `<table class="ps2-review"><tbody>
+      <tr><td>Wertungen</td><td>${s.attempts}</td></tr>
+      <tr><td>Fehlerfrei</td><td>${s.perfect} (${pct(s.perfect, s.attempts)} %)</td></tr>
+      <tr><td>Ziele richtig</td><td>${pct(s.targets - s.wrongTargets, s.targets)} %</td></tr>
+      <tr><td>Ø Zeit pro Wertung</td><td>${Math.round(s.secs / s.attempts)} s</td></tr>
+      <tr><td>Beste Serie</td><td>${s.bestStreak}</td></tr>
+    </tbody></table>
+    <div class="ps2-group">Häufigste Fehler</div>
+    ${top.length ? `<table class="ps2-review"><tbody>${top.map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td>${v}×</td></tr>`).join("")}</tbody></table>
+      <p class="ps2-hint">Deine häufigsten Verwechslungen kommen in neuen Übungsmatches etwas öfter dran.</p>` : `<p class="ps2-hint">Noch keine Fehler – stark!</p>`}
+    <button type="button" class="ps2-btn ps2-grey ps2-wide" data-action="st-reset">Statistik zurücksetzen</button>`
+    : `<p class="ps2-hint">Noch keine Wertungen. Starte ein Übungsmatch und werte die Schützen.</p>`}
+  </div>`;
+}
+
+function stLongPress(btn) {
+  if (stState.view !== "score" || !stState.draft) return;
+  const row = stState.draft.rows[Number(btn.dataset.index)];
+  if (!row) return;
+  let changed;
+  const t = stSession.stages[stState.stage].targets[Number(btn.dataset.index)];
+  if (btn.classList.contains("ps2-tn")) {
+    const fresh = t.kind === "steel" ? stSteelRow(t) : stEmptyRow();
+    changed = Object.keys(row).some(k => row[k] !== fresh[k]);
+    Object.assign(row, fresh);
+  }
+  else { const k = btn.dataset.key; changed = row[k] > 0; row[k] = 0; }
+  if (!changed) return;
+  try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) { /* kein Vibrieren */ }
+  stRefreshScore();
+}
+
+// Bewertungsraster neu zeichnen, Scrollposition bleibt
+function stRefreshScore() {
+  const scroll = document.querySelector("#st-overlay .detail-panel");
+  const top = scroll ? scroll.scrollTop : 0;
+  stRenderScore();
+  if (scroll) scroll.scrollTop = top;
+}
+
+function stFlash(btn, text) {
+  const hint = document.getElementById("st-hint");
+  if (hint) { hint.textContent = text; hint.classList.add("warn"); }
+  if (btn) { btn.classList.add("tm-blocked"); setTimeout(() => btn.classList.remove("tm-blocked"), 400); }
+}
+
+function handleStInput(e) {
+  if (e.target.id === "st-time" && stState.draft) {
+    const digits = e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 5);
+    stState.draft.time = digits ? Number(digits) / 100 : 0;
+    e.target.value = stState.draft.time.toFixed(2);
+    try { e.target.setSelectionRange(e.target.value.length, e.target.value.length); } catch (err) { /* nicht unterstützt */ }
+    const rev = document.querySelector('#st-content [data-action="st-review"]');
+    if (rev) {
+      const ok = stEntryComplete(stState.draft, stSession.stages[stState.stage]);
+      rev.classList.toggle("ps2-blue", ok); rev.classList.toggle("ps2-red", !ok);
+    }
+  }
+  if (e.target.dataset && e.target.dataset.action === "st-voice") {
+    stStats.voice = e.target.checked; saveStStats();
+  }
+}
+
+function handleStClick(e) {
+  const btn = e.target.closest("[data-action]");
+  if (!btn || btn.disabled) return;
+  const a = btn.dataset.action, idx = Number(btn.dataset.index);
+  switch (a) {
+    case "st-home": stGo("home"); break;
+    case "st-stats": stGo("stats"); break;
+    case "st-level": stStats.level = btn.dataset.value; saveStStats(); stRenderHome(); break;
+    case "st-new":
+      if (stSession && Object.keys(stSession.entries).length < stSession.stages.length * stSession.shooters.length && Object.keys(stSession.entries).length && !confirm("Das laufende Übungsmatch verwerfen und ein neues starten?")) break;
+      stSession = stNewSession(); saveStSession(); stGo("stages", { draft: null }); break;
+    case "st-enter": stGo("stages"); break;
+    case "st-stage": stGo("squads", { stage: idx }); break;
+    case "st-stage-shooters": stGo("shooters", { stage: idx }); break;
+    case "st-squad": stGo("shooters"); break;
+    case "st-back-squads": stGo("squads"); break;
+    case "st-back-shooters":
+      if (stState.view === "score" && stState.callIdx !== null && stState.callIdx !== undefined && !confirm("Wertung abbrechen? Die Eingaben gehen verloren.")) break;
+      stGo("shooters", { draft: null, callIdx: null }); break;
+    case "st-shooter":
+    case "st-next": {
+      const si = a === "st-next" ? Number(btn.dataset.stage) : stState.stage;
+      const done = stSession.entries[si + "|" + idx];
+      if (done) stGo("result", { stage: si, shooter: idx });
+      else stGo("score", { stage: si, shooter: idx, draft: null, callIdx: null, calls: null, startedAt: null });
+      break;
+    }
+    case "st-start": {
+      const st = stSession.stages[stState.stage], truth = stSession.truth[stKey()];
+      stState.calls = stCalls(st, truth);
+      stState.callIdx = 0;
+      stState.startedAt = Date.now();
+      stRenderScore();
+      stSpeakCall(st, truth, stState.calls[0]);
+      stScheduleCall();
+      break;
+    }
+    case "st-call-prev": case "st-call-next":
+      stState.callIdx = Math.max(0, Math.min(stState.calls.length - 1, stState.callIdx + (a === "st-call-next" ? 1 : -1)));
+      stUpdateCall();
+      break;
+    case "st-tap": {
+      if (tmSuppressClick) { tmSuppressClick = false; break; }
+      const t = stSession.stages[stState.stage].targets[idx];
+      if (stTap(stState.draft.rows[idx], btn.dataset.key, t)) stRefreshScore();
+      else stFlash(btn, "Hier ist keine Eingabe möglich.");
+      break;
+    }
+    case "st-proc":
+      stState.draft.proc = Math.max(0, Math.min(20, stState.draft.proc + Number(btn.dataset.delta)));
+      stRefreshScore(); break;
+    case "st-dq":
+      if (confirm("Schützen disqualifizieren (DQ)?")) { stState.draft.dq = true; stState.draft.dnf = false; stRefreshScore(); }
+      break;
+    case "st-dnf":
+      if (confirm("Stage als DNF mit 0.0 werten?")) { stState.draft.dnf = true; stState.draft.dq = false; stRefreshScore(); }
+      break;
+    case "st-undo-flag": stState.draft.dq = false; stState.draft.dnf = false; stRefreshScore(); break;
+    case "st-review": {
+      const st = stSession.stages[stState.stage];
+      if (!stEntryComplete(stState.draft, st)) {
+        const d = stState.draft;
+        const open = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "").length;
+        const over = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "over").length;
+        stFlash(null, !(d.time > 0) ? "Zeit fehlt noch (nur Ziffern: 1551 = 15.51)." : over ? `${over} Ziel${over === 1 ? " hat" : "e haben"} zu viele Treffer (rot) – Feld gedrückt halten zum Löschen.` : `${open} Ziel${open === 1 ? "" : "e"} noch nicht vollständig.`);
+        break;
+      }
+      stStopCalls();
+      stGo("review");
+      break;
+    }
+    case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
+    case "st-back-review": stGo("review"); break;
+    case "st-sign-clear": {
+      const cv = document.getElementById("st-sign");
+      const ctx = cv && cv.getContext && cv.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+      stState.signInk = false;
+      break;
+    }
+    case "st-sign-save":
+      stState.draft.signed[stState.signWho] = true;
+      stGo("review");
+      break;
+    case "st-approve": stApprove(); break;
+    case "st-reset":
+      if (confirm("Die gesamte Scorer-Statistik löschen?")) {
+        stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice }; saveStStats(); stRenderStats();
+      }
+      break;
   }
 }
