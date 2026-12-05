@@ -1482,6 +1482,97 @@ async function testTrainingMatch() {
   ok(shRow.querySelector('[data-key="division"]').value === "Open" && shRow.querySelector('[data-key="pf"]').value === "major", "bekannter Name übernimmt Division und Power Factor");
 }
 
+async function testScorerTrainer() {
+  section("Scorer-Training (PractiScore-2-Übung)");
+  const { w, E, $, $$ } = boot({ builtins: false });
+  const paper = { kind: "paper", label: "1", npm: false }, steel = { kind: "steel", label: "Steel 1", npm: false }, dis = { kind: "paper", label: "2", npm: true };
+  const row = () => ({ a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 });
+  let r = row();
+  E("stTap")(r, "a", paper);
+  ok(r.a === 2, "A tippen füllt das Papierziel mit A2 (wie PractiScore 2)");
+  E("stTap")(r, "c", paper);
+  ok(r.a === 1 && r.c === 1, "volles Ziel: C tippen macht aus einem A ein C");
+  ok(E("stTap")(r, "d", { ...paper }) && r.a === 0 && r.d === 1 && E("stTap")(r, "m", paper) === false, "ohne A bleibt ein volles Ziel geschützt");
+  r = row();
+  ok(E("stTap")(r, "c", steel) === false && E("stTap")(r, "a", steel) && r.a === 1, "Stahl: nur Treffer (A) oder Miss");
+  r = row();
+  ok(E("stTap")(r, "npm", paper) === false && E("stTap")(r, "npm", dis) && r.npm === 1, "NPM nur bei Zielen, die NPM erlauben");
+
+  for (let i = 0; i < 30; i++) {
+    const s = E("stNewSession")();
+    const okStages = s.stages.length === 2 && s.stages.every((st) => {
+      const c = E("ST_COURSES")[st.type];
+      const rounds = st.targets.reduce((n, t) => n + (t.kind === "steel" ? 1 : 2), 0);
+      return rounds === st.rounds && rounds >= c.min && rounds <= c.max;
+    });
+    if (!okStages || s.shooters.length < 1 || s.shooters.length > 3) { ok(false, "Zufallsmatch hält die Grenzen ein"); break; }
+    if (i === 29) ok(true, "Zufallsmatch: 2 Stages, Schusszahl passt zu Short/Medium/Long Course, 1–3 Schützen");
+  }
+  const sigs = ["AA", "CC", "DD", "AC", "CD", "AD", "AM", "CM", "DM", "MM", "A", "C", "D", "M"];
+  ok(sigs.every((sig) => E("stSignFrames")(sig, "l").length > 0), "für jede Trefferkombination gibt es ein Handzeichen");
+  ok(E("stSignFrames")("MM", "r").length === 3, "Double Mike: Faust, auf, wieder zu");
+
+  const stage = { name: "Stage 1", type: "short", rounds: 5, maxPoints: 25, targets: [paper, { ...paper, label: "2" }, steel] };
+  const truth = { dq: false, time: 6.31, proc: 1, procReasons: ["Fault Line übertreten"], rows: [{ ...row(), a: 1, d: 1 }, { ...row(), a: 2, ns: 1 }, { ...row(), m: 1 }] };
+  const wrong = { dq: false, dnf: false, time: 6.13, proc: 0, rows: [{ ...row(), a: 1, c: 1 }, { ...row(), a: 2 }, { ...row(), m: 1 }] };
+  const cmp = E("stCompare")(stage, truth, wrong);
+  ok(cmp.errors.length === 4 && cmp.cats.includes("Zeit") && cmp.cats.includes("Procedural") && cmp.cats.includes("D als C") && cmp.cats.includes("NS"), "Vergleich erkennt Zahlendreher, vergessenes Procedural, D als C und fehlenden No-Shoot");
+  ok(E("stCompare")(stage, truth, { ...truth, dnf: false }).errors.length === 0, "richtige Eingabe hat keine Fehler");
+  ok(E("stCompare")(stage, { ...truth, dq: true, dqReason: "x" }, wrong).cats[0] === "DQ", "verpasste DQ wird erkannt");
+
+  E("openScorerTrainer")();
+  ok(!$("#st-overlay").classList.contains("hidden") && $("#st-content .ps2-title").textContent === "Scorer-Training", "Scorer-Training öffnet sich");
+  $('#st-content [data-action="st-new"]').click();
+  E('stSession.truth["0|0"] = ' + JSON.stringify({ ...truth, rows: undefined }) + ';');
+  E('stSession.stages[0] = ' + JSON.stringify(stage) + '; stSession.truth["0|0"].rows = ' + JSON.stringify(truth.rows) + ';');
+  $('#st-content [data-action="st-stage"][data-index="0"]').click();
+  ok($$("#st-content .ps2-tab").length === 2, "zwei Stage-Tabs");
+  $('#st-content [data-action="st-squad"]').click();
+  $('#st-content [data-action="st-shooter"][data-index="0"]').click();
+  ok($("#st-content .st-start"), "Wertung beginnt mit Start");
+  $('#st-content [data-action="st-start"]').click();
+  ok($("#st-content .st-lcd").textContent === "6.31", "RO sagt zuerst die Zeit an");
+  $('#st-content [data-action="st-call-next"]').click();
+  ok($("#st-content .st-call svg.st-hands") && $("#st-content .st-call-text").textContent.includes("Alpha") && $("#st-content .st-call-text").textContent.includes("Delta"), "Ziel 1: Handzeichen mit Auflösung (Stufe Lernen)");
+  $('#st-content [data-action="st-call-next"]').click();
+  ok($("#st-content .st-call-say").textContent.includes("No-Shoot"), "No-Shoot wird angesagt");
+  const time = $("#st-time");
+  time.value = "631"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "6.31", "Zeit ohne Punkt eintippen: 631 = 6.31");
+  const tap = (i, k) => $(`#st-content .ps2-cell[data-index="${i}"][data-key="${k}"]`).click();
+  tap(0, "a"); tap(0, "d"); tap(1, "a"); tap(1, "ns"); tap(2, "m");
+  $('#st-content [data-action="st-proc"][data-delta="1"]').click();
+  ok($$("#st-content .ps2-grid tr.done").length === 3 && $('#st-content [data-action="st-review"]').classList.contains("ps2-blue"), "vollständige Ziele werden grün, Review wird blau");
+  $('#st-content [data-action="st-review"]').click();
+  ok($("#st-content .ps2-review-time td:last-child").textContent === "6.31", "Review zeigt die Zusammenfassung wie PractiScore 2");
+  $('#st-content [data-action="st-approve"]').click();
+  ok($("#st-content .st-result.ok") && E("stStats").perfect === 1 && E("stStats").attempts === 1, "Approve: fehlerfrei erkannt und gezählt");
+  ok(JSON.parse(w.localStorage.getItem("ipscScorerStats")).perfect === 1, "Statistik wird lokal gespeichert");
+
+  E('stSession.entries = {}; stState.stage = 0; stState.shooter = 0;');
+  E("stGo")("score", { draft: null, callIdx: null, calls: null });
+  $('#st-content [data-action="st-start"]').click();
+  const cell = () => $('#st-content .ps2-cell[data-index="0"][data-key="a"]');
+  cell().click();
+  cell().dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  await sleep(600);
+  ok(E("stState").draft.rows[0].a === 0, "gedrückt halten löscht das Feld");
+  $('#st-content .ps2-cell[data-index="0"][data-key="a"]').click();
+  ok(E("stState").draft.rows[0].a === 0, "Klick nach dem Halten wird ignoriert");
+  $('#st-content [data-action="st-review"]').click();
+  ok($("#st-hint").textContent.includes("Zeit fehlt"), "unvollständige Wertung: Review zeigt, was fehlt");
+
+  w.localStorage.setItem("ipscScorerSession", '{"stages":[{"type":"x","targets":[{"kind":"<img src=x onerror=window.pwned=7>","label":"<b>"}]}],"shooters":[{"last":"<img src=x onerror=window.pwned=8>","first":"x"}],"truth":{}}');
+  const clean = E("sanitizeStSession")(JSON.parse(w.localStorage.getItem("ipscScorerSession")));
+  ok(clean && clean.stages[0].type === "short" && clean.stages[0].targets[0].kind === "paper", "gespeichertes Übungsmatch wird geprüft");
+  E("stSession = sanitizeStSession(JSON.parse(localStorage.getItem('ipscScorerSession')))");
+  E("stGo")("shooters", { stage: 0 });
+  ok(!$("#st-content [onerror]") && w.pwned === undefined, "Namen aus dem Speicher werden sicher angezeigt");
+
+  w.document.dispatchEvent(new w.KeyboardEvent("keydown", { key: "Escape" }));
+  ok($("#st-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt das Scorer-Training");
+}
+
 function testHtmlHardening() {
   section("HTML-Grundgerüst: CSP, Versionierung, Aufräumen");
   const html = read("index.html");
@@ -1512,7 +1603,7 @@ function testLicenseFiles() {
 }
 
 (async () => {
-  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
+  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testScorerTrainer, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
     try { await suite(); } catch (e) { failed++; console.log("  ✗ Testblock abgebrochen: " + (e && e.stack || e)); }
   }
   console.log(`\n${passed} bestanden, ${failed} fehlgeschlagen`);
