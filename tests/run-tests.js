@@ -1374,12 +1374,12 @@ async function testTrainingMatch() {
   let row = { a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 };
   tap(row, "a", 2); tap(row, "a", 2);
   ok(row.a === 2, "A zweimal antippen = 2 A");
+  ok(tap(row, "a", 2) === false && tap(row, "c", 2) === false && row.a === 2 && row.c === 0, "volles Ziel: weiteres Antippen ändert nichts (kein versehentliches Löschen)");
+  ok(E("tmHoldCell")(row, "a") && row.a === 1, "Gedrückthalten verringert um 1");
   tap(row, "c", 2);
-  ok(row.a === 1 && row.c === 1, "volles Ziel: C antippen verschiebt einen Treffer von A nach C");
-  tap(row, "c", 2); tap(row, "c", 2);
-  ok(row.a === 0 && row.c === 0, "volle Spalte springt beim nächsten Antippen auf 0");
+  ok(row.a === 1 && row.c === 1, "danach lässt sich der Treffer als C eintragen");
   tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2); tap(row, "ns", 2);
-  ok(row.ns === 0, "NS zählt bis 3 und dann wieder 0");
+  ok(row.ns === 3, "NS zählt bis 3 und bleibt dort stehen");
 
   const tm = E("sanitizeTrainingMatch")({
     name: '<img src=x onerror="window.pwned=9">', date: "2026-12-05",
@@ -1420,8 +1420,37 @@ async function testTrainingMatch() {
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
   $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
   $('#tm-content .tm-cell[data-index="1"][data-key="c"]').click();
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  ok(E("tmState").draft.paper[0].a === 2 && $("#tm-hint").textContent.includes("gedrückt halten"), "Antippen auf volles Ziel löscht nichts und zeigt einen Hinweis");
+  const holdCell = $('#tm-content .tm-cell[data-index="0"][data-key="a"]');
+  holdCell.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  holdCell.dispatchEvent(new w.Event("pointerup", { bubbles: true }));
+  await sleep(600);
+  ok(E("tmState").draft.paper[0].a === 2, "kurzes Drücken ohne Halten verringert nicht");
+  holdCell.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  await sleep(600);
+  ok(E("tmState").draft.paper[0].a === 1, "0,5 s gedrückt halten verringert um 1");
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  ok(E("tmState").draft.paper[0].a === 1, "Klick direkt nach dem Halten wird ignoriert");
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  ok(E("tmState").draft.paper[0].a === 2, "nächstes normales Antippen zählt wieder");
+  $('#tm-content .tm-rowlabel[data-index="0"]').click();
+  ok(E("tmState").draft.paper[0].a === 2, "Antippen der Zielnummer leert nicht");
+  const label = $('#tm-content .tm-rowlabel[data-index="0"]');
+  label.dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  await sleep(600);
+  ok(E("tmState").draft.paper[0].a === 0, "Zielnummer gedrückt halten leert das Ziel");
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
+  $('#tm-content .tm-cell[data-index="0"][data-key="a"]').click();
   const time = $("#tm-time");
-  time.value = "4.00"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  time.value = "1551"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "15,51" && E("tmState").draft.time === 15.51, "Zeit ohne Komma: 1551 wird zu 15,51");
+  time.value = "15,5"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "1,55", "Löschen der letzten Ziffer verschiebt das Komma (15,5 → 1,55)");
+  time.value = "0400"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
+  ok(time.value === "4,00" && E("tmState").draft.time === 4, "0400 wird zu 4,00");
   w.confirmAnswer = true;
   $('#tm-content [data-action="save-score"]').click();
   const saved = E("tmCurrent")().scores["s2|p2"];

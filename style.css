@@ -1873,7 +1873,15 @@ body.stage-editor-open { overflow: hidden; }
   border: 1px solid var(--border); border-radius: 6px;
   font: inherit; font-size: 0.85rem; font-weight: 600; cursor: pointer;
   -webkit-tap-highlight-color: transparent; touch-action: manipulation;
+  -webkit-touch-callout: none; -webkit-user-select: none; user-select: none;
+  transition: transform 0.12s, filter 0.12s;
 }
+.tm-rowlabel { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; touch-action: manipulation; }
+.tm-cell.holding, .tm-rowlabel.holding { transform: scale(0.92); filter: brightness(0.75); transition: transform 0.5s, filter 0.5s; }
+.tm-cell.tm-blocked { animation: tm-shake 0.35s; }
+@keyframes tm-shake { 0%, 100% { transform: translateX(0); } 25% { transform: translateX(-4px); } 75% { transform: translateX(4px); } }
+.tm-hint { color: var(--text-dim); font-size: 0.85rem; margin: 8px 0 0; }
+.tm-hint.warn { color: var(--accent); }
 .tm-cell.on { color: var(--text); opacity: 1; font-size: 1.25rem; font-weight: 800; border-color: var(--text-dim); }
 .tm-cell-off { cursor: default; opacity: 0.25; border-style: dashed; }
 .tm-row.done .tm-cell:not(.tm-cell-off) { background: rgba(76, 200, 76, 0.28); border-color: #4caf50; }
