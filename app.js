@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.6";
+const APP_VERSION = "2026.12.05.7";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -42,7 +42,7 @@ let tmState = null; // { view, matchId, stageId, shooterId, draft, division }
 const ST_STATS_KEY = "ipscScorerStats";
 const ST_SESSION_KEY = "ipscScorerSession";
 const ST_LEVELS = {
-  lernen: { label: "Lernen", auto: 0, hint: "Ansage bleibt stehen, Auflösung als Text, „Weiter“ selbst tippen" },
+  lernen: { label: "Lernen", auto: 0, hint: "Ansage bleibt stehen, „Weiter“ und „Zurück“ selbst tippen. Die Auflösung siehst du bei der Auswertung." },
   match: { label: "Match", auto: 3200, hint: "Ansage im Match-Tempo, keine Auflösung" },
   profi: { label: "Profi", auto: 1800, hint: "schnelle Ansage, keine Auflösung" }
 };
@@ -6840,8 +6840,7 @@ function stCalls(stage, truth) {
 }
 
 function stCallHtml(stage, truth, call, level) {
-  const showText = level === "lernen";
-  if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-say">${escapeHtml(truth.dqReason)}</div><div class="st-call-text">Disqualifikation – DQ eintragen und den Grund auswählen${showText && truth.dqRule ? ` (Regel ${escapeHtml(truth.dqRule)})` : ""}.</div>`;
+  if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-say">${escapeHtml(truth.dqReason)}</div><div class="st-call-text">Disqualifikation – DQ eintragen und den Grund auswählen.</div>`;
   if (call.type === "time") return `<div class="st-call-label">Zeit am Timer</div><div class="st-lcd">${truth.time.toFixed(2)}</div>`;
   if (call.type === "proc") return `<div class="st-call-label">RO sagt an</div><div class="st-call-say">„${truth.proc === 1 ? "Ein Procedural" : truth.proc + " Procedurals"} – ${escapeHtml(truth.procReasons.join(", "))}“</div>`;
   if (call.type === "end") return `<div class="st-call-label">Alle Ziele angesagt</div><div class="st-call-text">Jetzt prüfen und auf <strong>Review</strong> tippen.</div>`;
@@ -6858,7 +6857,7 @@ function stCallHtml(stage, truth, call, level) {
   return `<div class="st-call-label">${t.kind === "steel" ? `Stahl (${t.count} Ziel${t.count === 1 ? "" : "e"})` : "Ziel " + escapeHtml(t.label)}</div>
     ${visual}
     ${say.length ? `<div class="st-call-say">„${escapeHtml(say.join(" – "))}“</div>` : ""}
-    ${showText ? `<div class="st-call-text">${t.kind === "steel" ? `${row.a} von ${t.count} gefallen${row.m ? ` – ${row.m} steht = ${row.m} Mike` : ""}` : escapeHtml(stRowText(row))}</div>` : ""}`;
+`;
 }
 
 function stSpeakCall(stage, truth, call) {
@@ -6893,7 +6892,7 @@ function stRowTotal(row) { return ST_HIT_KEYS.reduce((n, k) => n + row[k], 0); }
 function stSteelRow(t) { return { ...stEmptyRow(), a: t.count }; }
 function stEffRow(row) { return row; }
 
-// Antippen wie in PractiScore 2: A füllt ein leeres Ziel (A2), sonst +1 je Spalte.
+// Antippen wie in PractiScore 2: jede Spalte +1.
 // Zu viele Treffer sind möglich und färben die Zeile rot. Stahl: A zählt rückwärts.
 // Löschen geht durch Gedrückthalten.
 function stTap(row, key, t) {
@@ -6906,7 +6905,6 @@ function stTap(row, key, t) {
     if (row[other] > 0) { row[other]--; row[key]++; return true; }
     return false;
   }
-  if (key === "a" && stRowTotal(row) === 0) { row.a = 2; return true; }
   if (row[key] >= 9) return false;
   row[key]++;
   return true;
@@ -7184,7 +7182,7 @@ function stRenderScore() {
       <thead><tr><th>T#</th>${ST_COLS.map(([, l]) => `<th>${l}</th>`).join("")}</tr></thead>
       <tbody>${st.targets.map(rowHtml).join("")}</tbody>
     </table>
-    <p class="ps2-hint" id="st-hint">Antippen: A füllt das leere Ziel (A2), sonst +1 · Stahl ist mit allen Treffern vorbelegt, M tippen macht aus einem Treffer einen Miss · gedrückt halten: Feld löschen · Zielnummer halten: Ziel zurücksetzen</p>
+    <p class="ps2-hint" id="st-hint">Antippen: +1 · Stahl ist mit allen Treffern vorbelegt, M tippen macht aus einem Treffer einen Miss · gedrückt halten: Feld löschen · Zielnummer halten: Ziel zurücksetzen</p>
     <div class="ps2-bottom">
       <button type="button" class="ps2-btn ps2-grey" data-action="st-dq">DQ</button>
       <button type="button" class="ps2-btn ps2-grey" data-action="st-dnf">DNF/0.0</button>
@@ -7317,6 +7315,7 @@ function stRenderResult() {
       <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name}${e.result.secs ? ` · ${e.result.secs} s für die Wertung` : ""}</div>
     </div>
     ${ok ? "" : `<ul class="st-errors">${e.result.errors.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`}
+    ${ok || truth.dq ? "" : stWrongTargetsHtml(st, truth, e)}
     <p class="ps2-hint">Richtige Wertung: ${truth.dq ? `DQ – ${escapeHtml(truth.dqRule ? stDqLabel(truth.dqRule) : truth.dqReason)}` : `${truth.time.toFixed(2)} s, ${sc.points} Punkte, HF ${sc.hf.toFixed(4)}`}${stStats.streak > 1 ? ` · Serie: ${stStats.streak} fehlerfrei in Folge` : ""}</p>
     ${stSquadCallHtml(stState.stage)}
     <div class="ps2-bottom ps2-bottom-2">
@@ -7374,6 +7373,22 @@ function stSpeakSquad(si) {
     u.lang = "en-US";
     window.speechSynthesis.speak(u);
   } catch (e) { /* Sprachausgabe nicht verfügbar */ }
+}
+
+// Fehleranzeige: für jedes falsch eingegebene Ziel das Handzeichen mit Auflösung
+function stWrongTargetsHtml(st, truth, e) {
+  const calls = stState.calls || [];
+  const items = st.targets.map((t, i) => {
+    const want = truth.rows[i], got = e.rows[i];
+    if (ST_COLS.every(([k]) => want[k] === got[k])) return "";
+    const call = calls.find(c => c.type === "target" && c.i === i);
+    const visual = t.kind === "steel" ? stSteelSvg(want.a, t.count) : stSignSvg(stSignFrames(stRowSig(want), call ? call.side : "r"));
+    const meaning = t.kind === "steel"
+      ? `${want.a} von ${t.count} gefallen${want.m ? ` = ${want.m} Mike` : ""}`
+      : stRowText(want);
+    return `<div class="st-wrong"><div class="st-wrong-title">${t.kind === "steel" ? "Stahl" : "Ziel " + escapeHtml(t.label)}</div>${visual}<div class="st-wrong-text">Richtig: <b>${escapeHtml(meaning)}</b></div></div>`;
+  }).filter(Boolean);
+  return items.length ? `<div class="ps2-group">So wurde angesagt</div><div class="st-wrong-list">${items.join("")}</div>` : "";
 }
 
 function stNextOpen() {

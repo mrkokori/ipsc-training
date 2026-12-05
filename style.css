@@ -2013,3 +2013,8 @@ body.stage-editor-open { overflow: hidden; }
 .st-squadcall-label { font-size: 0.9rem; color: var(--ps2-sub); margin-bottom: 4px; }
 .st-squadcall-text { font-size: 1.15rem; font-weight: 600; line-height: 1.4; }
 .st-squadcall-btn { padding: 8px 18px; font-size: 1rem; margin: 4px 8px 4px 0; }
+.st-wrong-list { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.st-wrong { background: #1d2330; color: #fff; border-radius: 12px; padding: 8px; text-align: center; }
+.st-wrong-title { font-size: 0.85rem; opacity: 0.8; }
+.st-wrong .st-hands { width: 100%; max-height: 110px; display: block; }
+.st-wrong-text { font-size: 0.9rem; }

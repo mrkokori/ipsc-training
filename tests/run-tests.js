@@ -1489,7 +1489,9 @@ async function testScorerTrainer() {
   const row = () => ({ a: 0, c: 0, d: 0, m: 0, ns: 0, npm: 0 });
   let r = row();
   E("stTap")(r, "a", paper);
-  ok(r.a === 2, "A tippen füllt das leere Papierziel mit A2 (wie PractiScore 2)");
+  ok(r.a === 1, "A tippen zählt +1");
+  E("stTap")(r, "a", paper);
+  ok(r.a === 2 && E("stRowState")(r, paper) === "done", "zweimal A = 2A, Zeile grün");
   E("stTap")(r, "c", paper);
   ok(r.a === 2 && r.c === 1 && E("stRowState")(r, paper) === "over", "weiterer Treffer wird gezählt, Zeile wird rot (zu viele Treffer)");
   r = row(); E("stTap")(r, "c", paper); E("stTap")(r, "a", paper);
@@ -1542,16 +1544,16 @@ async function testScorerTrainer() {
   $('#st-content [data-action="st-start"]').click();
   ok($("#st-content .st-lcd").textContent === "6.31", "RO sagt zuerst die Zeit an");
   $('#st-content [data-action="st-call-next"]').click();
-  ok($("#st-content .st-call svg.st-steel") && $("#st-content .st-call-text").textContent.includes("1 von 2 gefallen"), "Stahl: gefallene und stehende Ziele werden gezeigt");
+  ok($("#st-content .st-call svg.st-steel") && $("#st-content .st-call svg.st-steel").getAttribute("aria-label").includes("1 von 2"), "Stahl: gefallene und stehende Ziele werden gezeigt");
   $('#st-content [data-action="st-call-next"]').click();
-  ok($("#st-content .st-call svg.st-hands") && $("#st-content .st-call-text").textContent.includes("Alpha") && $("#st-content .st-call-text").textContent.includes("Delta"), "Ziel 1: Handzeichen mit Auflösung (Stufe Lernen)");
+  ok($("#st-content .st-call svg.st-hands") && !$("#st-content .st-call").textContent.includes("Alpha"), "Ziel 1: nur Handzeichen, keine Auflösung während der Ansage");
   $('#st-content [data-action="st-call-next"]').click();
   ok($("#st-content .st-call-say").textContent.includes("No-Shoot"), "No-Shoot wird angesagt");
   const time = $("#st-time");
   time.value = "631"; time.dispatchEvent(new w.Event("input", { bubbles: true }));
   ok(time.value === "6.31", "Zeit ohne Punkt eintippen: 631 = 6.31");
   const tap = (i, k) => $(`#st-content .ps2-cell[data-index="${i}"][data-key="${k}"]`).click();
-  tap(0, "m"); tap(1, "d"); tap(1, "a"); tap(2, "a"); tap(2, "ns");
+  tap(0, "m"); tap(1, "d"); tap(1, "a"); tap(2, "a"); tap(2, "a"); tap(2, "ns");
   $('#st-content [data-action="st-proc"][data-delta="1"]').click();
   ok($$("#st-content .ps2-grid tr.done").length === 3 && $('#st-content [data-action="st-review"]').classList.contains("ps2-blue"), "vollständige Ziele werden grün, Review wird blau");
   $('#st-content [data-action="st-review"]').click();
@@ -1570,7 +1572,7 @@ async function testScorerTrainer() {
   E("stGo")("score", { draft: null, callIdx: null, calls: null });
   $('#st-content [data-action="st-start"]').click();
   const cell = () => $('#st-content .ps2-cell[data-index="1"][data-key="a"]');
-  cell().click();
+  cell().click(); cell().click();
   cell().dispatchEvent(new w.Event("pointerdown", { bubbles: true }));
   await sleep(600);
   ok(E("stState").draft.rows[1].a === 0, "gedrückt halten löscht das Feld");
@@ -1578,6 +1580,14 @@ async function testScorerTrainer() {
   ok(E("stState").draft.rows[1].a === 0, "Klick nach dem Halten wird ignoriert");
   $('#st-content [data-action="st-review"]').click();
   ok($("#st-hint").textContent.includes("Zeit fehlt"), "unvollständige Wertung: Review zeigt, was fehlt");
+
+  // Fehleranzeige mit Handzeichen und Auflösung
+  E('stSession.entries = {}');
+  E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
+  $('#st-content [data-action="st-start"]').click();
+  E('Object.assign(stState.draft, { time: 6.31, proc: 1, rows: [{a:1,c:0,d:0,m:1,ns:0,npm:0},{a:1,c:1,d:0,m:0,ns:0,npm:0},{a:2,c:0,d:0,m:0,ns:1,npm:0}] })');
+  E("stGo")("review"); $('#st-content [data-action="st-approve"]').click();
+  ok($("#st-content .st-wrong .st-hands") && $("#st-content .st-wrong-text").textContent.includes("Alpha") && $("#st-content .st-wrong-text").textContent.includes("Delta"), "Fehleranzeige zeigt das Handzeichen mit Auflösung");
 
   // DQ-Ablauf wie in PractiScore 2
   E('stSession.entries = {}; stSession.truth["0|0"] = ' + JSON.stringify({ ...truth, dq: true, dqRule: "10.4.3", dqReason: "Beim Magazinwechsel löst sich ein Schuss.", time: 0, proc: 0, rows: [row(), row(), row()] }) + ';');
