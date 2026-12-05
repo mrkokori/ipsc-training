@@ -7329,7 +7329,7 @@ function stRenderResult() {
 
 // Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
 const ST_SQUAD_WORDS = {
-  verein: ["is on the line", "is on hold", "is in the hold"],
+  verein: ["is on the line", "is on hold", "is in the hole"],
   international: ["is the shooter", "is on deck", "is in the hole"]
 };
 
