@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.8";
+const APP_VERSION = "2026.12.05.9";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -50,6 +50,55 @@ let stState = null;   // { view, stage, shooter, draft, callIdx, startedAt }
 let stSession = null; // laufendes Übungsmatch
 let stStats = null;   // Statistik über alle Durchgänge
 let stTimer = null;
+
+// Konstanten des Scorer-Trainings (müssen vor init() stehen, weil init() sie beim Start schon braucht)
+const ST_FIRST = ["Thomas", "Michael", "Andreas", "Stefan", "Christian", "Markus", "Martin", "Daniel", "Sabine", "Julia", "Lukas", "Florian", "Katharina", "Bernhard", "Manuel", "Sandra", "Peter", "Georg", "Verena", "Wolfgang"];
+const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Moser", "Mayer", "Hofer", "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Lang", "Brunner"];
+// [Kürzel, Division, Major möglich]
+const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
+const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
+const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
+// DQ-Gründe wie in der Auswahlliste von PractiScore 2 (IPSC Handgun), in derselben Reihenfolge
+const ST_DQ_RULES = [
+  ["10.5.2", "Muzzle pointed uprange or past safe angle"], ["10.5.5", "Sweeping"], ["10.5.6", "Sweeping another person"],
+  ["10.5", "Unsafe Gun Handling"], ["10.5.9", "Finger inside trigger guard while clearing malfunction"],
+  ["10.5.10", "Finger inside trigger guard while loading, reloading, or unloading"], ["10.5.11", "Finger inside trigger guard during movement"],
+  ["10.4.1", "Shot in unsafe direction"], ["10.4.2", "Shot within 3 meters"], ["10.4.3", "Shot while loading, reloading, or unloading"],
+  ["10.4.4", "Shot during remedial action"], ["10.4.5", "Shot while transferring between hands"], ["10.4.6", "Shot during movement"],
+  ["10.4.7", "Shot at metal target < 7m"], ["10.5.1", "Handling without permission"], ["10.5.3", "Dropped gun"],
+  ["10.5.4", "Drawing/holstering while in tunnel"], ["10.5.7", "Muzzle > 1m uprange during holster or draw while facing downrange"],
+  ["10.5.8", "Wearing more than one firearm"], ["10.5.12", "Unsafe loaded and holstered handgun"], ["10.5.13", "Handling ammo in safety area"],
+  ["10.5.14", "Unauthorized loaded firearm"], ["10.5.15", "Retrieving a dropped firearm"], ["10.5.16", "Using prohibited/unsafe ammo"],
+  ["10.6", "Unsportsmanlike conduct"], ["10.7", "Prohibited substances"]
+];
+const ST_DQ_CODES = ST_DQ_RULES.map(r => r[0]);
+// Situationen, die der RO auf der Stage beschreibt, mit der passenden Regel
+const ST_DQ_SCENES = [
+  ["10.5.2", "Beim Magazinwechsel zeigt die Mündung über die 90°-Linie nach hinten."],
+  ["10.5.2", "Beim Laufen nach links dreht der Schütze die Waffe über den Sicherheitswinkel hinaus."],
+  ["10.5.5", "Beim Ziehen zeigt die Mündung über das eigene Bein."],
+  ["10.5.9", "Finger im Abzugsbügel, während der Schütze eine Störung behebt."],
+  ["10.5.10", "Finger im Abzugsbügel beim Magazinwechsel."],
+  ["10.5.11", "Finger im Abzugsbügel, während der Schütze zur nächsten Position läuft."],
+  ["10.4.1", "Ein Schuss geht über den Kugelfang."],
+  ["10.4.2", "Ein Schuss schlägt weniger als 3 m vor dem Schützen im Boden ein."],
+  ["10.4.3", "Beim Magazinwechsel löst sich ein Schuss."],
+  ["10.4.4", "Beim Beheben einer Störung löst sich ein Schuss."],
+  ["10.4.6", "Beim Laufen zwischen zwei Positionen löst sich ein Schuss, ohne auf ein Ziel zu schießen."],
+  ["10.4.7", "Der Schütze schießt aus weniger als 7 m auf ein Stahlziel."],
+  ["10.5.3", "Dem Schützen fällt während der Stage die Waffe zu Boden."]
+];
+const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
+const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
+const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
+const ST_SKIN = "#EFC39B", ST_LINE = "#9A6440", ST_NAIL = "#F8E2CE", ST_CREASE = "#B97C54", ST_SLEEVE = "#3F4650";
+const ST_FIST = {};
+const ST_OPEN = { ext: ["i", "m", "r", "p"], thumb: "open" };
+// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
+const ST_SQUAD_WORDS = {
+  verein: ["is on the line", "is on deck", "is in the hole"],
+  international: ["is the shooter", "is on deck", "is in the hole"]
+};
 const TM_HOLD_MS = 500;
 let tmHoldTimer = null;
 let tmSuppressClick = false; // Klick nach dem Gedrückthalten ignorieren
@@ -6569,46 +6618,7 @@ function handleTmClick(e) {
 // Handzeichen, der Scorer tippt sie wie in PractiScore 2 ein. Nach Review und
 // Approve vergleicht die App die Eingabe mit der Ansage und führt eine Statistik.
 
-const ST_FIRST = ["Thomas", "Michael", "Andreas", "Stefan", "Christian", "Markus", "Martin", "Daniel", "Sabine", "Julia", "Lukas", "Florian", "Katharina", "Bernhard", "Manuel", "Sandra", "Peter", "Georg", "Verena", "Wolfgang"];
-const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Moser", "Mayer", "Hofer", "Leitner", "Berger", "Fuchs", "Eder", "Fischer", "Schmid", "Winkler", "Weber", "Schwarz", "Lang", "Brunner"];
-// [Kürzel, Division, Major möglich]
-const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
-const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
-const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
-// DQ-Gründe wie in der Auswahlliste von PractiScore 2 (IPSC Handgun), in derselben Reihenfolge
-const ST_DQ_RULES = [
-  ["10.5.2", "Muzzle pointed uprange or past safe angle"], ["10.5.5", "Sweeping"], ["10.5.6", "Sweeping another person"],
-  ["10.5", "Unsafe Gun Handling"], ["10.5.9", "Finger inside trigger guard while clearing malfunction"],
-  ["10.5.10", "Finger inside trigger guard while loading, reloading, or unloading"], ["10.5.11", "Finger inside trigger guard during movement"],
-  ["10.4.1", "Shot in unsafe direction"], ["10.4.2", "Shot within 3 meters"], ["10.4.3", "Shot while loading, reloading, or unloading"],
-  ["10.4.4", "Shot during remedial action"], ["10.4.5", "Shot while transferring between hands"], ["10.4.6", "Shot during movement"],
-  ["10.4.7", "Shot at metal target < 7m"], ["10.5.1", "Handling without permission"], ["10.5.3", "Dropped gun"],
-  ["10.5.4", "Drawing/holstering while in tunnel"], ["10.5.7", "Muzzle > 1m uprange during holster or draw while facing downrange"],
-  ["10.5.8", "Wearing more than one firearm"], ["10.5.12", "Unsafe loaded and holstered handgun"], ["10.5.13", "Handling ammo in safety area"],
-  ["10.5.14", "Unauthorized loaded firearm"], ["10.5.15", "Retrieving a dropped firearm"], ["10.5.16", "Using prohibited/unsafe ammo"],
-  ["10.6", "Unsportsmanlike conduct"], ["10.7", "Prohibited substances"]
-];
-const ST_DQ_CODES = ST_DQ_RULES.map(r => r[0]);
-// Situationen, die der RO auf der Stage beschreibt, mit der passenden Regel
-const ST_DQ_SCENES = [
-  ["10.5.2", "Beim Magazinwechsel zeigt die Mündung über die 90°-Linie nach hinten."],
-  ["10.5.2", "Beim Laufen nach links dreht der Schütze die Waffe über den Sicherheitswinkel hinaus."],
-  ["10.5.5", "Beim Ziehen zeigt die Mündung über das eigene Bein."],
-  ["10.5.9", "Finger im Abzugsbügel, während der Schütze eine Störung behebt."],
-  ["10.5.10", "Finger im Abzugsbügel beim Magazinwechsel."],
-  ["10.5.11", "Finger im Abzugsbügel, während der Schütze zur nächsten Position läuft."],
-  ["10.4.1", "Ein Schuss geht über den Kugelfang."],
-  ["10.4.2", "Ein Schuss schlägt weniger als 3 m vor dem Schützen im Boden ein."],
-  ["10.4.3", "Beim Magazinwechsel löst sich ein Schuss."],
-  ["10.4.4", "Beim Beheben einer Störung löst sich ein Schuss."],
-  ["10.4.6", "Beim Laufen zwischen zwei Positionen löst sich ein Schuss, ohne auf ein Ziel zu schießen."],
-  ["10.4.7", "Der Schütze schießt aus weniger als 7 m auf ein Stahlziel."],
-  ["10.5.3", "Dem Schützen fällt während der Stage die Waffe zu Boden."]
-];
 function stDqLabel(code) { const r = ST_DQ_RULES.find(x => x[0] === code); return r ? `${r[0]} ${r[1]}` : code; }
-const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
-const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
-const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
 
 function stRand(a, b) { return a + Math.random() * (b - a); }
 function stInt(a, b) { return Math.floor(stRand(a, b + 1)); }
@@ -6753,7 +6763,6 @@ function sanitizeStSession(raw) {
 
 // ----- Handzeichen -----
 
-const ST_SKIN = "#EFC39B", ST_LINE = "#9A6440", ST_NAIL = "#F8E2CE", ST_CREASE = "#B97C54", ST_SLEEVE = "#3F4650";
 
 function stFinger(x, y, w, L) {
   return `<rect x="${x}" y="${y - L}" width="${w}" height="${L + 4}" rx="${w / 2}" fill="${ST_SKIN}" stroke="${ST_LINE}" stroke-width="1.2"/>` +
@@ -6782,8 +6791,6 @@ function stHand(o) {
   return s + "</g>";
 }
 
-const ST_FIST = {};
-const ST_OPEN = { ext: ["i", "m", "r", "p"], thumb: "open" };
 
 // Handzeichen-Abfolge für die Treffer eines Papierziels. side: Richtung für „seitlich“
 function stSignFrames(sig, side) {
@@ -7339,11 +7346,6 @@ function stRenderResult() {
   </div>`;
 }
 
-// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
-const ST_SQUAD_WORDS = {
-  verein: ["is on the line", "is on deck", "is in the hole"],
-  international: ["is the shooter", "is on deck", "is in the hole"]
-};
 
 // Schussreihenfolge je Stage wie bei der IROA-Rotation: pro Stage rückt der erste
 // Schütze ans Ende der Liste (Stage 1: A B C, Stage 2: B C A).

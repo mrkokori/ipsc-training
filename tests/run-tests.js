@@ -1641,6 +1641,28 @@ async function testScorerTrainer() {
   ok($("#st-overlay").classList.contains("hidden") && E("bodyScrollLockCount") === 0, "Escape schließt das Scorer-Training");
 }
 
+// Regression: Daten, die die neuen Bereiche speichern, müssen einen Neustart der App überstehen
+// (vorher scheiterte das Scorer-Training beim Start, sobald einmal Statistik gespeichert war).
+async function testRestartWithSavedData() {
+  section("Neustart mit gespeicherten Daten");
+  const first = boot({ builtins: false });
+  first.E("openScorerTrainer")();
+  first.$('#st-content [data-action="st-new"]').click();
+  first.E('stStats.attempts = 3; stStats.squadWords = "international"; stStats.errors = { "C als D": 2 }; saveStStats(); saveStSession();');
+  first.E('trainingMatches.push(sanitizeTrainingMatch({ name: "T", stages: [{ paper: 2 }], shooters: [{ name: "A" }] })); saveTrainingMatches();');
+  const storage = {};
+  for (let i = 0; i < first.w.localStorage.length; i++) {
+    const k = first.w.localStorage.key(i);
+    storage[k] = JSON.parse(first.w.localStorage.getItem(k));
+  }
+  const { E, $ } = boot({ builtins: false, storage });
+  ok(E("initFailures").length === 0, "alle Teile starten ohne Fehler: " + (E("initFailures").join(", ") || "ok"));
+  ok($("#init-failure-warning").classList.contains("hidden"), "kein Hinweis „Teile der App konnten nicht gestartet werden“");
+  ok(E("stStats").attempts === 3 && E("stStats").squadWords === "international", "Scorer-Statistik bleibt nach dem Neustart erhalten");
+  ok(E("stSession") && E("stSession").stages.length === 2, "laufendes Übungsmatch bleibt nach dem Neustart erhalten");
+  ok(E("trainingMatches").length === 1, "Trainings-Matches bleiben nach dem Neustart erhalten");
+}
+
 function testHtmlHardening() {
   section("HTML-Grundgerüst: CSP, Versionierung, Aufräumen");
   const html = read("index.html");
@@ -1671,7 +1693,7 @@ function testLicenseFiles() {
 }
 
 (async () => {
-  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testScorerTrainer, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
+  for (const suite of [testScoringAndSecurity, testLibrarySearchFavorites, testSettingsStatsTimer, testSharingAndSketch, testMultiShare, testBriefingJournalPrint, testShotPlan, testPlanWalkthrough, testStageEditor, testMatches, testPlans, testTrainingSuggestion, testStats, testRulesQuiz, testTrainingMatch, testScorerTrainer, testRestartWithSavedData, testGoals, testMicrophone, testInstallAndExportReminder, testUpdateBanner, testServiceWorker, testSecurityHardening, testHtmlHardening, testLicenseFiles]) {
     try { await suite(); } catch (e) { failed++; console.log("  ✗ Testblock abgebrochen: " + (e && e.stack || e)); }
   }
   console.log(`\n${passed} bestanden, ${failed} fehlgeschlagen`);
