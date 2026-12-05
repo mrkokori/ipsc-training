@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.7";
+const APP_VERSION = "2026.12.05.8";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -311,7 +311,9 @@ async function init() {
   safeInit("Druckvorlagen", initPrintTargets);
   safeInit("Mehrere teilen", initMultiShare);
   document.getElementById("export-csv-btn").addEventListener("click", exportScoresCsv);
-  document.getElementById("update-reload-btn").addEventListener("click", () => location.reload());
+  document.getElementById("update-reload-btn").addEventListener("click", reloadAndClearOfflineStorage);
+  const forceReload = document.getElementById("settings-reload-btn");
+  if (forceReload) forceReload.addEventListener("click", reloadAndClearOfflineStorage);
   document.getElementById("init-failure-reload-btn").addEventListener("click", reloadAndClearOfflineStorage);
   closeBtn.addEventListener("click", closeDetail);
   overlay.addEventListener("click", (e) => { if (e.target === overlay) closeDetail(); });
@@ -2685,7 +2687,7 @@ function initServiceWorker() {
   const sw = navigator.serviceWorker;
   sw.addEventListener("message", (event) => {
     const data = event.data || {};
-    if (data.type === "version" && data.version && data.version !== APP_VERSION) showUpdateBanner();
+    if (data.type === "version" && data.version && compareVersions(data.version, APP_VERSION) > 0) showUpdateBanner();
   });
   const askVersion = () => { if (sw.controller) sw.controller.postMessage("version"); };
   sw.addEventListener("controllerchange", askVersion);
@@ -2698,6 +2700,17 @@ function initServiceWorker() {
     }).catch(() => { /* ohne Offline-Cache geht die App trotzdem */ });
   };
   if (document.readyState === "complete") register(); else window.addEventListener("load", register);
+}
+
+// Vergleicht Versionsnummern wie 2026.12.05.10 Teil für Teil als Zahlen.
+// Nur wenn der Service Worker NEUER ist als die geladene App, gibt es etwas nachzuladen.
+function compareVersions(a, b) {
+  const pa = String(a).split(".").map(Number), pb = String(b).split(".").map(Number);
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const d = (pa[i] || 0) - (pb[i] || 0);
+    if (d) return d > 0 ? 1 : -1;
+  }
+  return 0;
 }
 
 function showUpdateBanner() {

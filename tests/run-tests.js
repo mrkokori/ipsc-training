@@ -1058,10 +1058,16 @@ async function testUpdateBanner() {
     target.register = () => Promise.resolve({ update: () => Promise.resolve() });
     Object.defineProperty(w.navigator, "serviceWorker", { value: target, configurable: true });
   };
-  let { w, E, $ } = boot({ beforeApp: fakeServiceWorker("1999.01.1") });
+  let { w, E, $ } = boot({ beforeApp: fakeServiceWorker("2999.01.1") });
   if (w.document.readyState !== "complete") w.dispatchEvent(new w.Event("load"));
   await sleep(50);
-  ok(!$("#update-banner").classList.contains("hidden"), "abweichende Version zeigt „Neu laden“-Hinweis");
+  ok(!$("#update-banner").classList.contains("hidden"), "neuere Version im Service Worker zeigt „Neu laden“-Hinweis");
+  ({ w, E, $ } = boot({ beforeApp: fakeServiceWorker("1999.01.1") }));
+  if (w.document.readyState !== "complete") w.dispatchEvent(new w.Event("load"));
+  await sleep(50);
+  ok($("#update-banner").classList.contains("hidden"), "ältere Version im Service Worker (App ist schon neu) zeigt keinen Hinweis");
+  ok(E("compareVersions")("2026.12.05.10", "2026.12.05.9") === 1 && E("compareVersions")("2026.12.05.8", "2026.12.05.8") === 0, "Versionsvergleich rechnet mit Zahlen (…05.10 ist neuer als …05.9)");
+  ok($("#settings-reload-btn"), "Einstellungen haben „App neu laden“");
 
   const appVersion = /const APP_VERSION = "([^"]+)"/.exec(read("app.js"))[1];
   ({ w, E, $ } = boot({ beforeApp: fakeServiceWorker(appVersion) }));
