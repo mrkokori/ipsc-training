@@ -6601,16 +6601,12 @@ function stGenStage(i) {
   const c = ST_COURSES[type];
   const rounds = stInt(c.min, c.max);
   let steel = stInt(0, Math.min(6, rounds - 2));
-  let paper = Math.floor((rounds - steel) / 2);
+  const paper = Math.floor((rounds - steel) / 2);
   steel = rounds - paper * 2;
-  const kinds = Array(paper).fill("paper").concat(Array(steel).fill("steel"));
-  for (let k = kinds.length - 1; k > 0; k--) { const j = Math.floor(Math.random() * (k + 1)); [kinds[k], kinds[j]] = [kinds[j], kinds[k]]; }
-  let np = 0, ns = 0;
-  const targets = kinds.map(kind => {
-    const n = kind === "paper" ? ++np : ++ns;
-    return { kind, label: steel ? `${kind === "paper" ? "Paper" : "Steel"} ${n}` : String(n), npm: kind === "paper" && stChance(0.12) };
-  });
-  return { name: `Stage ${i + 1}`, type, rounds: paper * 2 + steel, maxPoints: (paper * 2 + steel) * 5, targets };
+  // Wie in PractiScore 2 (IPSC): alle Stahlziele in einer Zeile „Steel“ ganz oben
+  const targets = steel ? [{ kind: "steel", label: "Steel", count: steel, npm: false }] : [];
+  for (let n = 1; n <= paper; n++) targets.push({ kind: "paper", label: String(n), npm: stChance(0.12) });
+  return { name: `Stage ${i + 1}`, type, rounds: paper * 2 + steel, maxPoints: (paper * 2 + steel) * 5, paper, steel, targets };
 }
 
 function stGenShooters() {
@@ -6620,7 +6616,7 @@ function stGenShooters() {
     if (used.has(last)) continue;
     used.add(last);
     const div = stPick(ST_DIVS);
-    list.push({ last, first, div: div[0], major: div[2] && stChance(0.5) });
+    list.push({ last, first, div: div[0], major: div[2] && stChance(0.5), cat: stChance(0.3) ? stPick(["J", "S", "L", "SS"]) : "" });
   }
   return list;
 }
@@ -6648,7 +6644,11 @@ function stGenTruth(stage) {
   const w = stHitWeights();
   const rows = stage.targets.map(t => {
     const row = stEmptyRow();
-    if (t.kind === "steel") { row[stChance(0.88) ? "a" : "m"] = 1; return row; }
+    if (t.kind === "steel") {
+      for (let k = 0; k < t.count; k++) row[stChance(0.88) ? "a" : "m"]++;
+      if (stChance(0.04)) row.ns = 1;
+      return row;
+    }
     for (let i = 0; i < 2; i++) row[t.npm && stChance(0.3) ? "npm" : stRollHit(w)]++;
     if (stChance(0.06)) row.ns = 1;
     return row;
@@ -6675,17 +6675,20 @@ function sanitizeStSession(raw) {
     const stages = raw.stages.slice(0, 2).map((s, i) => ({
       name: `Stage ${i + 1}`, type: ST_COURSES[s.type] ? s.type : "short",
       rounds: cleanInt(s.rounds, 0, 0, 64), maxPoints: cleanInt(s.maxPoints, 0, 0, 400),
-      targets: cleanArr(s.targets, 40).map(t => ({ kind: t && t.kind === "steel" ? "steel" : "paper", label: cleanStr(t && t.label, 12), npm: !!(t && t.npm) }))
+      paper: cleanInt(s.paper, 0, 0, 40), steel: cleanInt(s.steel, 0, 0, 40),
+      targets: cleanArr(s.targets, 40).map(t => ({ kind: t && t.kind === "steel" ? "steel" : "paper", label: cleanStr(t && t.label, 12), npm: !!(t && t.npm), count: cleanInt(t && t.count, 1, 1, 20) }))
     }));
     const shooters = raw.shooters.slice(0, 3).map(sh => ({
       last: cleanStr(sh.last, 30), first: cleanStr(sh.first, 30),
-      div: ST_DIVS.some(d => d[0] === sh.div) ? sh.div : "P", major: !!sh.major
+      div: ST_DIVS.some(d => d[0] === sh.div) ? sh.div : "P", major: !!sh.major,
+      cat: ["J", "S", "L", "SS"].includes(sh.cat) ? sh.cat : ""
     }));
-    const row = (r) => { const o = stEmptyRow(); for (const k of Object.keys(o)) o[k] = cleanInt(r && r[k], 0, 0, 9); return o; };
+    const row = (r) => { const o = stEmptyRow(); for (const k of Object.keys(o)) o[k] = cleanInt(r && r[k], 0, 0, 20); return o; };
     const rec = (r, st) => r && typeof r === "object" ? {
       dq: !!r.dq, dnf: !!r.dnf, dqReason: cleanStr(r.dqReason, 80), time: cleanNum(r.time, 0, 0, 999),
       proc: cleanInt(r.proc, 0, 0, 20), procReasons: cleanArr(r.procReasons, 20).map(x => cleanStr(x, 80)),
       rows: st.targets.map((t, i) => row(Array.isArray(r.rows) ? r.rows[i] : null)),
+      signed: { ro: !!(r.signed && r.signed.ro), shooter: !!(r.signed && r.signed.shooter) },
       result: r.result && typeof r.result === "object" ? { ok: !!r.result.ok, errors: cleanArr(r.result.errors, 80).map(x => cleanStr(x, 200)), secs: cleanInt(r.result.secs, 0, 0, 36000) } : null
     } : null;
     const truth = {}, entries = {};
@@ -6765,11 +6768,16 @@ function stSignSvg(frames) {
     (i < frames.length - 1 ? `<path d="M${i * 180 + 82} 0h16m-6 -6l6 6l-6 6" stroke="#888780" stroke-width="2.5" fill="none"/>` : "")).join("") + "</svg>";
 }
 
-function stSteelSvg(fallen) {
-  const plate = fallen
-    ? `<g transform="translate(0 52) rotate(-78)"><rect x="-6" y="-70" width="12" height="40" rx="3" fill="#8a8f98"/><circle cx="0" cy="-82" r="16" fill="#8a8f98"/></g>`
-    : `<rect x="-6" y="-10" width="12" height="62" rx="3" fill="#8a8f98"/><circle cx="0" cy="-26" r="22" fill="#8a8f98"/>`;
-  return `<svg class="st-hands st-steel" viewBox="-90 -60 180 130" role="img" aria-label="${fallen ? "Stahl gefallen" : "Stahl steht"}"><rect x="-70" y="52" width="140" height="8" rx="2" fill="#6b5a45"/>${plate}</svg>`;
+function stSteelSvg(hits, total) {
+  const w = total * 70;
+  let g = "";
+  for (let i = 0; i < total; i++) {
+    const x = i * 70;
+    g += i < hits
+      ? `<g transform="translate(${x} 52) rotate(-80)"><rect x="-5" y="-60" width="10" height="34" rx="3" fill="#8a8f98"/><circle cx="0" cy="-70" r="13" fill="#8a8f98"/></g>`
+      : `<rect x="${x - 5}" y="-4" width="10" height="56" rx="3" fill="#8a8f98"/><circle cx="${x}" cy="-18" r="19" fill="#8a8f98"/>`;
+  }
+  return `<svg class="st-hands st-steel" viewBox="-45 -50 ${w + 20} 115" role="img" aria-label="${hits} von ${total} Stahlzielen gefallen"><rect x="-40" y="52" width="${w + 10}" height="7" rx="2" fill="#6b5a45"/>${g}</svg>`;
 }
 
 function stRowSig(row) {
@@ -6803,7 +6811,7 @@ function stCallHtml(stage, truth, call, level) {
   if (call.type === "end") return `<div class="st-call-label">Alle Ziele angesagt</div><div class="st-call-text">Jetzt prüfen und auf <strong>Review</strong> tippen.</div>`;
   const t = stage.targets[call.i], row = truth.rows[call.i];
   let visual = "", say = [];
-  if (t.kind === "steel") visual = stSteelSvg(row.a > 0);
+  if (t.kind === "steel") visual = stSteelSvg(row.a, t.count);
   else {
     const sig = stRowSig(row);
     visual = stSignSvg(stSignFrames(sig, call.side));
@@ -6811,10 +6819,10 @@ function stCallHtml(stage, truth, call, level) {
     if (row.npm) say.push(row.npm > 1 ? "zwei No Penalty Miss" : "No Penalty Miss");
   }
   if (row.ns) say.push(row.ns > 1 ? `${row.ns} No-Shoot` : "No-Shoot!");
-  return `<div class="st-call-label">${/^\d+$/.test(t.label) ? "Ziel " : ""}${escapeHtml(t.label)}</div>
+  return `<div class="st-call-label">${t.kind === "steel" ? `Stahl (${t.count} Ziel${t.count === 1 ? "" : "e"})` : "Ziel " + escapeHtml(t.label)}</div>
     ${visual}
     ${say.length ? `<div class="st-call-say">„${escapeHtml(say.join(" – "))}“</div>` : ""}
-    ${showText ? `<div class="st-call-text">${t.kind === "steel" ? (row.a ? "Stahl gefallen = Treffer (A)" : "Stahl steht = Mike") : escapeHtml(stRowText(row))}</div>` : ""}`;
+    ${showText ? `<div class="st-call-text">${t.kind === "steel" ? `${row.a} von ${t.count} gefallen${row.m ? ` – ${row.m} steht = ${row.m} Mike` : ""}` : escapeHtml(stRowText(row))}</div>` : ""}`;
 }
 
 function stSpeakCall(stage, truth, call) {
@@ -6841,30 +6849,48 @@ function stSpeakCall(stage, truth, call) {
 
 // ----- Eingabe wie in PractiScore 2 -----
 
-function stCap(t) { return t.kind === "steel" ? 1 : 2; }
+function stCap(t) { return t.kind === "steel" ? t.count : 2; }
 function stRowTotal(row) { return ST_HIT_KEYS.reduce((n, k) => n + row[k], 0); }
 
-// A füllt alle offenen Treffer auf einmal, andere Spalten zählen +1. Ist das Ziel
-// voll, wandert ein A in die angetippte Spalte. Löschen nur durch Gedrückthalten.
+// Stahlzeile (alle Stahlziele in einer Zeile): vorbelegt mit allen Treffern.
+// M tippen macht aus einem Treffer einen Miss, A tippen wieder einen Treffer.
+function stSteelRow(t) { return { ...stEmptyRow(), a: t.count }; }
+function stEffRow(row) { return row; }
+
+// Antippen wie in PractiScore 2: A füllt ein leeres Ziel (A2), sonst +1 je Spalte.
+// Zu viele Treffer sind möglich und färben die Zeile rot. Stahl: A zählt rückwärts.
+// Löschen geht durch Gedrückthalten.
 function stTap(row, key, t) {
-  const cap = stCap(t);
-  if (key === "ns") { if (row.ns >= 3) return false; row.ns++; return true; }
-  if (key === "npm" && !t.npm) return false;
-  if (t.kind === "steel" && !["a", "m"].includes(key)) return false;
-  const total = stRowTotal(row);
-  if (total < cap) { row[key] += key === "a" ? cap - total : 1; return true; }
-  if (key !== "a" && row.a > 0) { row.a--; row[key]++; return true; }
-  return false;
+  if (key === "ns") { if (row.ns >= 9) return false; row.ns++; return true; }
+  if (key === "npm") { if (!t.npm && t.kind !== "steel") return false; row.npm++; return true; }
+  if (t.kind === "steel") {
+    if (key !== "a" && key !== "m") return false;
+    const other = key === "a" ? "m" : "a";
+    if (row.a + row.m < t.count) { row[key]++; return true; }
+    if (row[other] > 0) { row[other]--; row[key]++; return true; }
+    return false;
+  }
+  if (key === "a" && stRowTotal(row) === 0) { row.a = 2; return true; }
+  if (row[key] >= 9) return false;
+  row[key]++;
+  return true;
+}
+
+function stRowState(row, t) {
+  const n = stRowTotal(row), cap = stCap(t);
+  return n === cap ? "done" : n > cap ? "over" : "";
 }
 
 function stEntryComplete(entry, stage) {
   if (entry.dq || entry.dnf) return true;
-  return entry.time > 0 && stage.targets.every((t, i) => stRowTotal(entry.rows[i]) >= stCap(t));
+  return entry.time > 0 && stage.targets.every((t, i) => stRowState(entry.rows[i], t) === "done");
 }
 
-function stScore(entry, major) {
+function stSum(entry, stage, k) { return entry.rows.reduce((n, r, i) => n + stEffRow(r, stage.targets[i])[k], 0); }
+
+function stScore(entry, major, stage) {
   if (entry.dq || entry.dnf) return { points: 0, hf: 0 };
-  const sum = (k) => entry.rows.reduce((n, r) => n + r[k], 0);
+  const sum = (k) => stSum(entry, stage, k);
   const points = calcIpscPoints(sum("a"), sum("c"), sum("d"), sum("m"), sum("ns"), entry.proc, major);
   return { points, hf: calcHitFactor(points, entry.time) };
 }
@@ -6883,12 +6909,12 @@ function stCompare(stage, truth, entry) {
   if (entry.proc !== truth.proc) { errors.push(`Procedurals: ${entry.proc} statt ${truth.proc}`); cats.push("Procedural"); }
   let wrongTargets = 0;
   stage.targets.forEach((t, i) => {
-    const want = truth.rows[i], got = entry.rows[i];
+    const want = stEffRow(truth.rows[i], t), got = stEffRow(entry.rows[i], t);
     const keys = ST_COLS.map(c => c[0]).filter(k => want[k] !== got[k]);
     if (!keys.length) return;
     wrongTargets++;
     const fmt = (r) => ST_COLS.filter(([k]) => r[k]).map(([k, l]) => `${r[k] > 1 ? r[k] : ""}${l}`).join(" ") || "nichts";
-    errors.push(`${t.kind === "steel" ? "" : "Ziel "}${t.label}: eingegeben ${fmt(got)}, richtig ${fmt(want)}`);
+    errors.push(`${t.kind === "steel" ? "Stahl" : "Ziel " + t.label}: eingegeben ${fmt(got)}, richtig ${fmt(want)}`);
     if (keys.includes("ns")) cats.push("NS");
     const hitKeys = keys.filter(k => k !== "ns");
     const less = hitKeys.filter(k => got[k] < want[k]).map(k => ST_KEY_LABEL[k]);
@@ -6956,7 +6982,7 @@ function stStopCalls() { clearTimeout(stTimer); stTimer = null; }
 function renderSt() {
   const v = stState.view;
   if (v !== "home" && v !== "stats" && !stSession) stState.view = "home";
-  ({ home: stRenderHome, stages: stRenderStages, squads: stRenderSquads, shooters: stRenderShooters, score: stRenderScore, review: stRenderReview, result: stRenderResult, stats: stRenderStats })[stState.view]();
+  ({ home: stRenderHome, stages: stRenderStages, squads: stRenderSquads, shooters: stRenderShooters, score: stRenderScore, review: stRenderReview, sign: stRenderSign, result: stRenderResult, stats: stRenderStats })[stState.view]();
 }
 
 function stHeader(title, opts = {}) {
@@ -6969,7 +6995,7 @@ function stHeader(title, opts = {}) {
 }
 
 function stShooterName(sh) { return `${sh.last}, ${sh.first}`; }
-function stShooterTag(sh) { return `(${sh.div}/${sh.major ? "Maj" : "Min"})`; }
+function stShooterTag(sh) { return `(${sh.div}/${sh.major ? "Maj" : "Min"}${sh.cat ? "/" + sh.cat : ""})`; }
 function stScoredCount(si) { return stSession.shooters.filter((_, hi) => stSession.entries[si + "|" + hi]).length; }
 
 function stRenderHome() {
@@ -6998,7 +7024,7 @@ function stRenderHome() {
 function stLegendHtml() {
   const items = [["AA", "Double Alpha"], ["CC", "Double Charlie"], ["DD", "Double Delta"], ["AC", "Alpha + Charlie"], ["CD", "Charlie + Delta"], ["AD", "Alpha + Delta"], ["M", "Mike (Faust)"], ["AM", "Alpha + Mike"], ["MM", "Double Mike"]];
   return `<div class="st-legend">${items.map(([sig, label]) => `<div class="st-legend-item">${stSignSvg(stSignFrames(sig, "r"))}<span>${label}</span></div>`).join("")}</div>
-    <p class="ps2-hint">No-Shoot, No Penalty Miss und Procedurals sagt der RO an. Stahl siehst du selbst: gefallen = A, steht = M.<br>Punkte Minor/Major: A 5/5 · C 3/4 · D 1/2 · Miss, No-Shoot, Procedural je −10.</p>`;
+    <p class="ps2-hint">No-Shoot, No Penalty Miss und Procedurals sagt der RO an. Stahl siehst du selbst: Die Stahlzeile ist mit allen Treffern vorbelegt, für jedes stehende Ziel einmal M antippen.<br>Punkte Minor/Major: A 5/5 · C 3/4 · D 1/2 · Miss, No-Shoot, Procedural je −10.</p>`;
 }
 
 function stRenderStages() {
@@ -7040,10 +7066,14 @@ function stRenderShooters() {
     ${stStageTabs(si, "st-stage-shooters")}
     ${stSession.shooters.map((sh, hi) => {
       const e = stSession.entries[si + "|" + hi];
-      const status = e ? (e.result && e.result.ok ? "Complete · ✓ fehlerfrei" : `Complete · ✗ ${e.result ? e.result.errors.length : 0} Fehler`) : "Incomplete";
+      const st = stSession.stages[si];
+      const sc = e ? stScore(e, sh.major, st) : null;
+      const status = e
+        ? `<span class="ps2-hf">HF: ${sc.hf.toFixed(4)}${e.signed && e.signed.shooter ? ' <span class="ps2-s">S</span>' : ""}</span><span>Time: ${e.dq ? "DQ" : e.time.toFixed(2)}</span><span class="ps2-mark ${e.result && e.result.ok ? "ok" : "bad"}">${e.result && e.result.ok ? "✓ fehlerfrei" : `✗ ${e.result ? e.result.errors.length : 0} Fehler`}</span>`
+        : "Incomplete";
       return `<button type="button" class="ps2-item${e ? (e.result && e.result.ok ? " ps2-bar-green" : " ps2-bar-red") : ""}" data-action="st-shooter" data-index="${hi}">
         <span class="ps2-item-title ps2-dimname">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></span>
-        <span class="ps2-item-sub">${status}</span>
+        <span class="ps2-item-sub ps2-item-row">${status}</span>
       </button>`;
     }).join("")}
     <p class="ps2-hint">Tipp: Antippen startet die Wertung. Ist ein Schütze schon gewertet, siehst du dort die Auswertung.</p>
@@ -7056,17 +7086,17 @@ function stRenderScore() {
   const box = document.getElementById("st-content");
   const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
   const truth = stSession.truth[stKey()];
-  if (!stState.draft) stState.draft = { time: 0, proc: 0, dq: false, dnf: false, rows: st.targets.map(stEmptyRow) };
+  if (!stState.draft) stState.draft = { time: 0, proc: 0, dq: false, dnf: false, rows: st.targets.map(t => t.kind === "steel" ? stSteelRow(t) : stEmptyRow()), signed: { ro: false, shooter: false } };
   const d = stState.draft;
   const complete = stEntryComplete(d, st);
   const started = stState.callIdx !== undefined && stState.callIdx !== null;
   const rowHtml = (t, i) => {
-    const row = d.rows[i], cap = stCap(t), full = stRowTotal(row) >= cap, steel = t.kind === "steel";
-    return `<tr class="${full ? "done" : ""}">
+    const row = d.rows[i], cap = stCap(t), steel = t.kind === "steel";
+    return `<tr class="${stRowState(row, t)}">
       <th><button type="button" class="ps2-tn" data-index="${i}" aria-label="${escapeHtml(t.label)} – gedrückt halten zum Leeren">${escapeHtml(t.label).replace(" ", "<br>")}</button></th>
       ${ST_COLS.map(([k, l]) => {
-        if (steel && ["c", "d", "npm"].includes(k)) return "<td></td>";
-        if (k === "npm" && !t.npm) return `<td><span class="ps2-cell ps2-off">NPM</span></td>`;
+        if (steel && ["c", "d"].includes(k)) return "<td></td>";
+        if (k === "npm" && !t.npm && !steel) return `<td><span class="ps2-cell ps2-off">NPM</span></td>`;
         const v = row[k];
         const label = k === "a" ? `A${cap}` : l;
         return `<td><button type="button" class="ps2-cell${v ? " on" : ""}" data-action="st-tap" data-index="${i}" data-key="${k}" aria-label="${l} ${escapeHtml(t.label)}: ${v}">${v || label}</button></td>`;
@@ -7081,14 +7111,14 @@ function stRenderScore() {
     ${d.dq ? `<div class="ps2-flag">DQ eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
     ${d.dnf ? `<div class="ps2-flag">DNF/0.0 eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
     <label class="ps2-row"><span>Time</span><input id="st-time" type="text" inputmode="numeric" autocomplete="off" value="${d.time.toFixed(2)}" aria-label="Zeit, nur Ziffern: 1551 = 15.51"></label>
-    <div class="ps2-row"><span>Procedurals</span><span class="ps2-proc"><b id="st-proc">${d.proc}</b>
+    <div class="ps2-row"><span>Procedurals/Warnings</span><span class="ps2-proc"><b id="st-proc">${d.proc}</b>
       <button type="button" class="ps2-pm" data-action="st-proc" data-delta="-1" aria-label="Procedural weniger">−</button>
       <button type="button" class="ps2-pm" data-action="st-proc" data-delta="1" aria-label="Procedural mehr">+</button></span></div>
     <table class="ps2-grid">
       <thead><tr><th>T#</th>${ST_COLS.map(([, l]) => `<th>${l}</th>`).join("")}</tr></thead>
       <tbody>${st.targets.map(rowHtml).join("")}</tbody>
     </table>
-    <p class="ps2-hint" id="st-hint">Antippen: A füllt das Ziel, andere Spalten +1 · gedrückt halten: Feld löschen · Zielnummer halten: Ziel leeren</p>
+    <p class="ps2-hint" id="st-hint">Antippen: A füllt das leere Ziel (A2), sonst +1 · Stahl ist mit allen Treffern vorbelegt, M tippen macht aus einem Treffer einen Miss · gedrückt halten: Feld löschen · Zielnummer halten: Ziel zurücksetzen</p>
     <div class="ps2-bottom">
       <button type="button" class="ps2-btn ps2-grey" data-action="st-dq">DQ</button>
       <button type="button" class="ps2-btn ps2-grey" data-action="st-dnf">DNF/0.0</button>
@@ -7133,8 +7163,8 @@ function stRenderReview() {
   const box = document.getElementById("st-content");
   const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
   const d = stState.draft;
-  const sum = (k) => d.rows.reduce((n, r) => n + r[k], 0);
-  const sc = stScore(d, sh.major);
+  const sum = (k) => stSum(d, st, k);
+  const sc = stScore(d, sh.major, st);
   const now = new Date();
   const pad = (n) => String(n).padStart(2, "0");
   box.innerHTML = `<div class="ps2">
@@ -7151,11 +7181,40 @@ function stRenderReview() {
         <tr><td>HF</td><td>${sc.hf.toFixed(4)}</td></tr>
       </tbody>
     </table>
-    <div class="ps2-bottom ps2-bottom-2">
+    <div class="ps2-review-btns">
       <button type="button" class="ps2-btn ps2-grey" data-action="st-back-score">Back</button>
+      <button type="button" class="ps2-btn ps2-grey${d.signed.ro ? " ps2-signed" : ""}" data-action="st-sign" data-who="ro">RO${d.signed.ro ? " ✓" : ""}</button>
+      <button type="button" class="ps2-btn ps2-grey${d.signed.shooter ? " ps2-signed" : ""}" data-action="st-sign" data-who="shooter">Shooter${d.signed.shooter ? " ✓" : ""}</button>
       <button type="button" class="ps2-btn ps2-blue" data-action="st-approve">Approve</button>
     </div>
   </div>`;
+}
+
+// Unterschrift wie in PractiScore 2 (wird nur angezeigt, nicht gespeichert)
+function stRenderSign() {
+  const box = document.getElementById("st-content");
+  const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
+  const d = stState.draft, sum = (k) => stSum(d, st, k), sc = stScore(d, sh.major, st);
+  const line = ["a", "c", "d", "m", "ns", "npm"].filter(k => sum(k)).map(k => `<b>${ST_KEY_LABEL[k]}:</b>${sum(k)}`).join(" ");
+  box.innerHTML = `<div class="ps2">
+    <div class="ps2-top"><button type="button" class="ps2-back" data-action="st-back-review" aria-label="Zurück">‹</button><span class="ps2-top-title ps2-sign-title">${stState.signWho === "ro" ? "RO Signature" : "Shooter Signature"}</span></div>
+    <div class="ps2-sign-info">${st.name}<br>${escapeHtml(stShooterName(sh))} ${stShooterTag(sh)}<br>${line} <b>Time:</b>${d.time.toFixed(2)} <b>HF:</b>${sc.hf.toFixed(4)}</div>
+    <canvas id="st-sign" class="ps2-sign" width="700" height="700" aria-label="Unterschriftsfeld"></canvas>
+    <div class="ps2-bottom ps2-bottom-2">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-sign-clear">Clear</button>
+      <button type="button" class="ps2-btn ps2-blue" data-action="st-sign-save">Save</button>
+    </div>
+  </div>`;
+  const cv = document.getElementById("st-sign");
+  const ctx = cv.getContext && cv.getContext("2d");
+  if (!ctx) return;
+  ctx.lineWidth = 9; ctx.lineCap = "round"; ctx.lineJoin = "round"; ctx.strokeStyle = "#3a55e0";
+  let drawing = false;
+  const pos = (e) => { const r = cv.getBoundingClientRect(); return [(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]; };
+  cv.addEventListener("pointerdown", (e) => { drawing = true; stState.signInk = true; cv.setPointerCapture && cv.setPointerCapture(e.pointerId); ctx.beginPath(); ctx.moveTo(...pos(e)); e.preventDefault(); });
+  cv.addEventListener("pointermove", (e) => { if (!drawing) return; ctx.lineTo(...pos(e)); ctx.stroke(); e.preventDefault(); });
+  const end = () => { drawing = false; };
+  cv.addEventListener("pointerup", end); cv.addEventListener("pointercancel", end);
 }
 
 function stApprove() {
@@ -7183,7 +7242,7 @@ function stRenderResult() {
   const key = stKey(), e = stSession.entries[key], truth = stSession.truth[key];
   const ok = e.result.ok;
   const next = stNextOpen();
-  const sc = stScore(truth, sh.major);
+  const sc = stScore(truth, sh.major, st);
   box.innerHTML = `<div class="ps2">
     ${stHeader("", { back: "st-back-shooters" })}
     <div class="st-result ${ok ? "ok" : "bad"}">
@@ -7234,7 +7293,12 @@ function stLongPress(btn) {
   const row = stState.draft.rows[Number(btn.dataset.index)];
   if (!row) return;
   let changed;
-  if (btn.classList.contains("ps2-tn")) { changed = Object.values(row).some(v => v > 0); for (const k of Object.keys(row)) row[k] = 0; }
+  const t = stSession.stages[stState.stage].targets[Number(btn.dataset.index)];
+  if (btn.classList.contains("ps2-tn")) {
+    const fresh = t.kind === "steel" ? stSteelRow(t) : stEmptyRow();
+    changed = Object.keys(row).some(k => row[k] !== fresh[k]);
+    Object.assign(row, fresh);
+  }
   else { const k = btn.dataset.key; changed = row[k] > 0; row[k] = 0; }
   if (!changed) return;
   try { if (navigator.vibrate) navigator.vibrate(30); } catch (e) { /* kein Vibrieren */ }
@@ -7317,7 +7381,7 @@ function handleStClick(e) {
       if (tmSuppressClick) { tmSuppressClick = false; break; }
       const t = stSession.stages[stState.stage].targets[idx];
       if (stTap(stState.draft.rows[idx], btn.dataset.key, t)) stRefreshScore();
-      else stFlash(btn, "Ziel ist voll – zum Ändern ein Feld gedrückt halten (löscht es).");
+      else stFlash(btn, "Hier ist keine Eingabe möglich.");
       break;
     }
     case "st-proc":
@@ -7334,8 +7398,9 @@ function handleStClick(e) {
       const st = stSession.stages[stState.stage];
       if (!stEntryComplete(stState.draft, st)) {
         const d = stState.draft;
-        const open = st.targets.filter((t, i) => stRowTotal(d.rows[i]) < stCap(t)).length;
-        stFlash(null, !(d.time > 0) ? "Zeit fehlt noch (nur Ziffern: 1551 = 15.51)." : `${open} Ziel${open === 1 ? "" : "e"} noch nicht vollständig.`);
+        const open = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "").length;
+        const over = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "over").length;
+        stFlash(null, !(d.time > 0) ? "Zeit fehlt noch (nur Ziffern: 1551 = 15.51)." : over ? `${over} Ziel${over === 1 ? " hat" : "e haben"} zu viele Treffer (rot) – Feld gedrückt halten zum Löschen.` : `${open} Ziel${open === 1 ? "" : "e"} noch nicht vollständig.`);
         break;
       }
       stStopCalls();
@@ -7343,6 +7408,19 @@ function handleStClick(e) {
       break;
     }
     case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
+    case "st-back-review": stGo("review"); break;
+    case "st-sign-clear": {
+      const cv = document.getElementById("st-sign");
+      const ctx = cv && cv.getContext && cv.getContext("2d");
+      if (ctx) ctx.clearRect(0, 0, cv.width, cv.height);
+      stState.signInk = false;
+      break;
+    }
+    case "st-sign-save":
+      stState.draft.signed[stState.signWho] = true;
+      stGo("review");
+      break;
     case "st-approve": stApprove(); break;
     case "st-reset":
       if (confirm("Die gesamte Scorer-Statistik löschen?")) {

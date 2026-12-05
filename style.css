@@ -1984,3 +1984,16 @@ body.stage-editor-open { overflow: hidden; }
 .st-result.bad { background: #fdecea; }
 .st-result-big { font-size: 1.5rem; font-weight: 700; }
 .st-errors { margin: 10px 0; padding-left: 20px; line-height: 1.5; }
+.ps2-grid tr.over button.ps2-cell { background: #ec6b62; border-color: #e0574d; }
+.ps2-review-btns { display: grid; grid-template-columns: 1.35fr 1fr; gap: 8px; margin-top: 16px; }
+.ps2-review-btns .ps2-btn:nth-child(3) { grid-column: 1; }
+.ps2-signed { color: #1d7a2c; }
+.ps2-sign-title { font-size: 1.5rem; }
+.ps2-sign-info { color: var(--ps2-sub); font-size: 1rem; line-height: 1.6; margin: 6px 0; }
+.ps2-sign-info b { font-weight: 700; }
+.ps2-sign { width: 100%; aspect-ratio: 1 / 1; border: 1px dashed #c9ced4; border-radius: 10px; touch-action: none; background: #fff; display: block; }
+.ps2-item-row { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.ps2-s { background: #9a9a9a; color: #fff; padding: 0 4px; font-weight: 600; }
+.ps2-mark { flex-basis: 100%; font-size: 0.85rem; }
+.ps2-mark.ok { color: #1d7a2c; }
+.ps2-mark.bad { color: #c0392b; }
