@@ -1599,10 +1599,13 @@ async function testScorerTrainer() {
   // Schussreihenfolge und Scorer-Ansage
   E('stSession.shooters = [{first:"Thomas",last:"Huber",div:"P",major:false,cat:""},{first:"Julia",last:"Moser",div:"O",major:true,cat:""},{first:"Peter",last:"Lang",div:"S",major:false,cat:""}]; stSession.entries = {};');
   ok(E("stOrder")(0).join() === "0,1,2" && E("stOrder")(1).join() === "1,2,0", "Reihenfolge rotiert pro Stage (IROA)");
-  ok(E("stSquadCall")(0).text === "Thomas Huber is the shooter. Julia Moser is on deck. Peter Lang is in the hole.", "Ansage: shooter, on deck, in the hole");
+  ok(E("stSquadCall")(0).text === "Thomas Huber is on the line. Julia Moser is on hold. Peter Lang is in the hold.", "Ansage wie im Verein: on the line, on hold, in the hold");
+  E('stStats.squadWords = "international"');
+  ok(E("stSquadCall")(0).text === "Thomas Huber is the shooter. Julia Moser is on deck. Peter Lang is in the hole.", "Ansage international: shooter, on deck, in the hole");
+  E('stStats.squadWords = "verein"');
   E('stSession.entries["0|0"] = { dq: false, rows: [] };');
-  ok(E("stSquadCall")(0).text === "Julia Moser is the shooter. Peter Lang is on deck.", "nach dem Werten rückt die Reihenfolge nach");
-  ok(E("stSquadCall")(1).text.startsWith("Julia Moser is the shooter."), "Stage 2 beginnt mit dem Zweiten");
+  ok(E("stSquadCall")(0).text === "Julia Moser is on the line. Peter Lang is on hold.", "nach dem Werten rückt die Reihenfolge nach");
+  ok(E("stSquadCall")(1).text.startsWith("Julia Moser is on the line."), "Stage 2 beginnt mit dem Zweiten");
   E("stGo")("shooters", { stage: 1 });
   ok($("#st-content .st-squadcall-text") && $$("#st-content .ps2-item-title")[0].textContent.includes("Moser"), "Schützenliste in Schussreihenfolge mit Ansage (Stufe Lernen)");
   E('stStats.level = "match"'); E("stGo")("shooters", { stage: 1, callShown: false });

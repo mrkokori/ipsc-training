@@ -6603,7 +6603,7 @@ function stPick(list) { return list[Math.floor(Math.random() * list.length)]; }
 function stChance(p) { return Math.random() < p; }
 
 function stDefaultStats() {
-  return { level: "lernen", voice: false, attempts: 0, perfect: 0, streak: 0, bestStreak: 0, targets: 0, wrongTargets: 0, secs: 0, errors: {} };
+  return { level: "lernen", voice: false, squadWords: "verein", attempts: 0, perfect: 0, streak: 0, bestStreak: 0, targets: 0, wrongTargets: 0, secs: 0, errors: {} };
 }
 
 function sanitizeStStats(raw) {
@@ -6616,6 +6616,7 @@ function sanitizeStStats(raw) {
   }
   return {
     level: ST_LEVELS[raw.level] ? raw.level : d.level, voice: !!raw.voice,
+    squadWords: ST_SQUAD_WORDS[raw.squadWords] ? raw.squadWords : d.squadWords,
     attempts: n("attempts"), perfect: n("perfect"), streak: n("streak"), bestStreak: n("bestStreak"),
     targets: n("targets"), wrongTargets: n("wrongTargets"), secs: n("secs"), errors
   };
@@ -7053,6 +7054,8 @@ function stRenderHome() {
     <div class="ps2-group">Stufe</div>
     <div class="rq-chips">${Object.entries(ST_LEVELS).map(([k, l]) => `<button type="button" class="rq-chip${s.level === k ? " active" : ""}" data-action="st-level" data-value="${k}">${l.label}</button>`).join("")}</div>
     <p class="ps2-hint">${escapeHtml(ST_LEVELS[s.level].hint)}</p>
+    <div class="ps2-group">Ansage der Reihenfolge</div>
+    <div class="rq-chips">${Object.entries(ST_SQUAD_WORDS).map(([k, w]) => `<button type="button" class="rq-chip${s.squadWords === k ? " active" : ""}" data-action="st-squadwords" data-value="${k}">${k === "verein" ? "Verein" : "International"}: ${w.map(x => x.replace(/^is /, "")).join(" / ")}</button>`).join("")}</div>
     <label class="own-toggle ps2-toggle"><input type="checkbox" data-action="st-voice"${s.voice ? " checked" : ""}> Sprachausgabe (Zeit, No-Shoot, Procedurals)</label>
     <div class="ps2-menu">
       ${stSession ? `<button type="button" class="ps2-menu-item" data-action="st-enter"><span class="ps2-ico">▦</span><span>Enter Scores<small>${done}/${total} gewertet</small></span></button>
@@ -7324,6 +7327,12 @@ function stRenderResult() {
   </div>`;
 }
 
+// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
+const ST_SQUAD_WORDS = {
+  verein: ["is on the line", "is on hold", "is in the hold"],
+  international: ["is the shooter", "is on deck", "is in the hole"]
+};
+
 // Schussreihenfolge je Stage wie bei der IROA-Rotation: pro Stage rückt der erste
 // Schütze ans Ende der Liste (Stage 1: A B C, Stage 2: B C A).
 function stOrder(si) {
@@ -7337,9 +7346,10 @@ function stSquadCall(si) {
   const open = stOrder(si).filter(hi => !stSession.entries[si + "|" + hi]);
   if (!open.length) return null;
   const name = (hi) => { const sh = stSession.shooters[hi]; return `${sh.first} ${sh.last}`; };
-  const parts = [`${name(open[0])} is the shooter.`];
-  if (open[1] !== undefined) parts.push(`${name(open[1])} is on deck.`);
-  if (open[2] !== undefined) parts.push(`${name(open[2])} is in the hole.`);
+  const w = ST_SQUAD_WORDS[stStats.squadWords] || ST_SQUAD_WORDS.verein;
+  const parts = [`${name(open[0])} ${w[0]}.`];
+  if (open[1] !== undefined) parts.push(`${name(open[1])} ${w[1]}.`);
+  if (open[2] !== undefined) parts.push(`${name(open[2])} ${w[2]}.`);
   return { text: parts.join(" "), shooter: open[0] };
 }
 
@@ -7458,6 +7468,7 @@ function handleStClick(e) {
     case "st-home": stGo("home"); break;
     case "st-stats": stGo("stats"); break;
     case "st-level": stStats.level = btn.dataset.value; saveStStats(); stRenderHome(); break;
+    case "st-squadwords": stStats.squadWords = btn.dataset.value; saveStStats(); stRenderHome(); break;
     case "st-new":
       if (stSession && Object.keys(stSession.entries).length < stSession.stages.length * stSession.shooters.length && Object.keys(stSession.entries).length && !confirm("Das laufende Übungsmatch verwerfen und ein neues starten?")) break;
       stSession = stNewSession(); saveStSession(); stGo("stages", { draft: null }); break;
@@ -7543,7 +7554,7 @@ function handleStClick(e) {
     case "st-approve": stState.callShown = false; stApprove(); break;
     case "st-reset":
       if (confirm("Die gesamte Scorer-Statistik löschen?")) {
-        stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice }; saveStStats(); stRenderStats();
+        stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice, squadWords: stStats.squadWords }; saveStStats(); stRenderStats();
       }
       break;
   }
