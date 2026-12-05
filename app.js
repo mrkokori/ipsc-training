@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.4";
+const APP_VERSION = "2026.12.05.6";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -6562,7 +6562,37 @@ const ST_LAST = ["Huber", "Gruber", "Wagner", "Bauer", "Pichler", "Steiner", "Mo
 const ST_DIVS = [["P", "Production", false], ["PO", "Production Optics", false], ["S", "Standard", true], ["O", "Open", true], ["C", "Classic", true], ["R", "Revolver", true]];
 const ST_COURSES = { short: { label: "Short Course", min: 6, max: 12 }, medium: { label: "Medium Course", min: 13, max: 24 }, long: { label: "Long Course", min: 25, max: 32 } };
 const ST_PROC_REASONS = ["Fault Line übertreten", "falsche Startposition", "Stagebeschreibung nicht befolgt", "vorgeschriebener Magazinwechsel ausgelassen"];
-const ST_DQ_REASONS = ["180°-Linie gebrochen", "Finger im Abzugsbügel beim Magazinwechsel", "unbeabsichtigte Schussabgabe", "Waffe fallen gelassen"];
+// DQ-Gründe wie in der Auswahlliste von PractiScore 2 (IPSC Handgun), in derselben Reihenfolge
+const ST_DQ_RULES = [
+  ["10.5.2", "Muzzle pointed uprange or past safe angle"], ["10.5.5", "Sweeping"], ["10.5.6", "Sweeping another person"],
+  ["10.5", "Unsafe Gun Handling"], ["10.5.9", "Finger inside trigger guard while clearing malfunction"],
+  ["10.5.10", "Finger inside trigger guard while loading, reloading, or unloading"], ["10.5.11", "Finger inside trigger guard during movement"],
+  ["10.4.1", "Shot in unsafe direction"], ["10.4.2", "Shot within 3 meters"], ["10.4.3", "Shot while loading, reloading, or unloading"],
+  ["10.4.4", "Shot during remedial action"], ["10.4.5", "Shot while transferring between hands"], ["10.4.6", "Shot during movement"],
+  ["10.4.7", "Shot at metal target < 7m"], ["10.5.1", "Handling without permission"], ["10.5.3", "Dropped gun"],
+  ["10.5.4", "Drawing/holstering while in tunnel"], ["10.5.7", "Muzzle > 1m uprange during holster or draw while facing downrange"],
+  ["10.5.8", "Wearing more than one firearm"], ["10.5.12", "Unsafe loaded and holstered handgun"], ["10.5.13", "Handling ammo in safety area"],
+  ["10.5.14", "Unauthorized loaded firearm"], ["10.5.15", "Retrieving a dropped firearm"], ["10.5.16", "Using prohibited/unsafe ammo"],
+  ["10.6", "Unsportsmanlike conduct"], ["10.7", "Prohibited substances"]
+];
+const ST_DQ_CODES = ST_DQ_RULES.map(r => r[0]);
+// Situationen, die der RO auf der Stage beschreibt, mit der passenden Regel
+const ST_DQ_SCENES = [
+  ["10.5.2", "Beim Magazinwechsel zeigt die Mündung über die 90°-Linie nach hinten."],
+  ["10.5.2", "Beim Laufen nach links dreht der Schütze die Waffe über den Sicherheitswinkel hinaus."],
+  ["10.5.5", "Beim Ziehen zeigt die Mündung über das eigene Bein."],
+  ["10.5.9", "Finger im Abzugsbügel, während der Schütze eine Störung behebt."],
+  ["10.5.10", "Finger im Abzugsbügel beim Magazinwechsel."],
+  ["10.5.11", "Finger im Abzugsbügel, während der Schütze zur nächsten Position läuft."],
+  ["10.4.1", "Ein Schuss geht über den Kugelfang."],
+  ["10.4.2", "Ein Schuss schlägt weniger als 3 m vor dem Schützen im Boden ein."],
+  ["10.4.3", "Beim Magazinwechsel löst sich ein Schuss."],
+  ["10.4.4", "Beim Beheben einer Störung löst sich ein Schuss."],
+  ["10.4.6", "Beim Laufen zwischen zwei Positionen löst sich ein Schuss, ohne auf ein Ziel zu schießen."],
+  ["10.4.7", "Der Schütze schießt aus weniger als 7 m auf ein Stahlziel."],
+  ["10.5.3", "Dem Schützen fällt während der Stage die Waffe zu Boden."]
+];
+function stDqLabel(code) { const r = ST_DQ_RULES.find(x => x[0] === code); return r ? `${r[0]} ${r[1]}` : code; }
 const ST_HIT_KEYS = ["a", "c", "d", "m", "npm"];
 const ST_COLS = [["a", "A"], ["c", "C"], ["d", "D"], ["m", "M"], ["ns", "NS"], ["npm", "NPM"]];
 const ST_KEY_LABEL = { a: "A", c: "C", d: "D", m: "M", ns: "NS", npm: "NPM" };
@@ -6573,7 +6603,7 @@ function stPick(list) { return list[Math.floor(Math.random() * list.length)]; }
 function stChance(p) { return Math.random() < p; }
 
 function stDefaultStats() {
-  return { level: "lernen", voice: false, attempts: 0, perfect: 0, streak: 0, bestStreak: 0, targets: 0, wrongTargets: 0, secs: 0, errors: {} };
+  return { level: "lernen", voice: false, squadWords: "verein", attempts: 0, perfect: 0, streak: 0, bestStreak: 0, targets: 0, wrongTargets: 0, secs: 0, errors: {} };
 }
 
 function sanitizeStStats(raw) {
@@ -6586,6 +6616,7 @@ function sanitizeStStats(raw) {
   }
   return {
     level: ST_LEVELS[raw.level] ? raw.level : d.level, voice: !!raw.voice,
+    squadWords: ST_SQUAD_WORDS[raw.squadWords] ? raw.squadWords : d.squadWords,
     attempts: n("attempts"), perfect: n("perfect"), streak: n("streak"), bestStreak: n("bestStreak"),
     targets: n("targets"), wrongTargets: n("wrongTargets"), secs: n("secs"), errors
   };
@@ -6616,7 +6647,7 @@ function stGenShooters() {
     if (used.has(last)) continue;
     used.add(last);
     const div = stPick(ST_DIVS);
-    list.push({ last, first, div: div[0], major: div[2] && stChance(0.5), cat: stChance(0.3) ? stPick(["J", "S", "L", "SS"]) : "" });
+    list.push({ last, first, div: div[0], major: div[2] && stChance(0.5), cat: stChance(0.3) ? stPick(["Sabine", "Julia", "Katharina", "Sandra", "Verena"].includes(first) ? ["J", "S", "L"] : ["J", "S", "SS"]) : "" });
   }
   return list;
 }
@@ -6640,7 +6671,10 @@ function stRollHit(w) {
 }
 
 function stGenTruth(stage) {
-  if (stChance(0.03)) return { dq: true, dqReason: stPick(ST_DQ_REASONS), time: 0, proc: 0, procReasons: [], rows: stage.targets.map(stEmptyRow) };
+  if (stChance(0.08)) {
+    const [rule, scene] = stPick(ST_DQ_SCENES);
+    return { dq: true, dqRule: rule, dqReason: scene, time: 0, proc: 0, procReasons: [], rows: stage.targets.map(stEmptyRow) };
+  }
   const w = stHitWeights();
   const rows = stage.targets.map(t => {
     const row = stEmptyRow();
@@ -6685,7 +6719,9 @@ function sanitizeStSession(raw) {
     }));
     const row = (r) => { const o = stEmptyRow(); for (const k of Object.keys(o)) o[k] = cleanInt(r && r[k], 0, 0, 20); return o; };
     const rec = (r, st) => r && typeof r === "object" ? {
-      dq: !!r.dq, dnf: !!r.dnf, dqReason: cleanStr(r.dqReason, 80), time: cleanNum(r.time, 0, 0, 999),
+      dq: !!r.dq, dnf: !!r.dnf, dqReason: cleanStr(r.dqReason, 160), time: cleanNum(r.time, 0, 0, 999),
+      dqRule: ST_DQ_CODES.includes(r.dqRule) ? r.dqRule : null,
+      dqRules: cleanArr(r.dqRules, 30).filter(c => ST_DQ_CODES.includes(c)),
       proc: cleanInt(r.proc, 0, 0, 20), procReasons: cleanArr(r.procReasons, 20).map(x => cleanStr(x, 80)),
       rows: st.targets.map((t, i) => row(Array.isArray(r.rows) ? r.rows[i] : null)),
       signed: { ro: !!(r.signed && r.signed.ro), shooter: !!(r.signed && r.signed.shooter) },
@@ -6805,7 +6841,7 @@ function stCalls(stage, truth) {
 
 function stCallHtml(stage, truth, call, level) {
   const showText = level === "lernen";
-  if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-text">Disqualifikation – ${escapeHtml(truth.dqReason)}</div>`;
+  if (call.type === "dq") return `<div class="st-call-dq">RO: „Stop!“</div><div class="st-call-say">${escapeHtml(truth.dqReason)}</div><div class="st-call-text">Disqualifikation – DQ eintragen und den Grund auswählen${showText && truth.dqRule ? ` (Regel ${escapeHtml(truth.dqRule)})` : ""}.</div>`;
   if (call.type === "time") return `<div class="st-call-label">Zeit am Timer</div><div class="st-lcd">${truth.time.toFixed(2)}</div>`;
   if (call.type === "proc") return `<div class="st-call-label">RO sagt an</div><div class="st-call-say">„${truth.proc === 1 ? "Ein Procedural" : truth.proc + " Procedurals"} – ${escapeHtml(truth.procReasons.join(", "))}“</div>`;
   if (call.type === "end") return `<div class="st-call-label">Alle Ziele angesagt</div><div class="st-call-text">Jetzt prüfen und auf <strong>Review</strong> tippen.</div>`;
@@ -6882,7 +6918,8 @@ function stRowState(row, t) {
 }
 
 function stEntryComplete(entry, stage) {
-  if (entry.dq || entry.dnf) return true;
+  if (entry.dq) return (entry.dqRules || []).length > 0;
+  if (entry.dnf) return true;
   return entry.time > 0 && stage.targets.every((t, i) => stRowState(entry.rows[i], t) === "done");
 }
 
@@ -6903,7 +6940,14 @@ function stCompare(stage, truth, entry) {
     cats.push("DQ");
     return { errors, cats, wrongTargets: 0 };
   }
-  if (truth.dq) return { errors, cats, wrongTargets: 0 };
+  if (truth.dq) {
+    const chosen = entry.dqRules || [];
+    if (truth.dqRule && (chosen.length !== 1 || chosen[0] !== truth.dqRule)) {
+      errors.push(`DQ-Grund: ${chosen.length ? chosen.map(stDqLabel).join(", ") : "keiner"} gewählt, richtig ${stDqLabel(truth.dqRule)}`);
+      cats.push("DQ-Grund");
+    }
+    return { errors, cats, wrongTargets: 0 };
+  }
   if (entry.dnf) { errors.push("DNF/0.0 gewählt, obwohl die Stage normal geschossen wurde"); cats.push("DNF"); return { errors, cats, wrongTargets: stage.targets.length }; }
   if (Math.abs(entry.time - truth.time) > 0.001) { errors.push(`Zeit: ${entry.time.toFixed(2)} statt ${truth.time.toFixed(2)}`); cats.push("Zeit"); }
   if (entry.proc !== truth.proc) { errors.push(`Procedurals: ${entry.proc} statt ${truth.proc}`); cats.push("Procedural"); }
@@ -6938,6 +6982,7 @@ function initScorerTrainer() {
   const box = document.getElementById("st-content");
   box.addEventListener("click", handleStClick);
   box.addEventListener("input", handleStInput);
+  box.addEventListener("change", (e) => { if (e.target.type === "checkbox") handleStInput(e); });
   const cancelHold = () => {
     clearTimeout(tmHoldTimer); tmHoldTimer = null;
     box.querySelectorAll(".holding").forEach(el => el.classList.remove("holding"));
@@ -7009,6 +7054,8 @@ function stRenderHome() {
     <div class="ps2-group">Stufe</div>
     <div class="rq-chips">${Object.entries(ST_LEVELS).map(([k, l]) => `<button type="button" class="rq-chip${s.level === k ? " active" : ""}" data-action="st-level" data-value="${k}">${l.label}</button>`).join("")}</div>
     <p class="ps2-hint">${escapeHtml(ST_LEVELS[s.level].hint)}</p>
+    <div class="ps2-group">Ansage der Reihenfolge</div>
+    <div class="rq-chips">${Object.entries(ST_SQUAD_WORDS).map(([k, w]) => `<button type="button" class="rq-chip${s.squadWords === k ? " active" : ""}" data-action="st-squadwords" data-value="${k}">${k === "verein" ? "Verein" : "International"}: ${w.map(x => x.replace(/^is /, "")).join(" / ")}</button>`).join("")}</div>
     <label class="own-toggle ps2-toggle"><input type="checkbox" data-action="st-voice"${s.voice ? " checked" : ""}> Sprachausgabe (Zeit, No-Shoot, Procedurals)</label>
     <div class="ps2-menu">
       ${stSession ? `<button type="button" class="ps2-menu-item" data-action="st-enter"><span class="ps2-ico">▦</span><span>Enter Scores<small>${done}/${total} gewertet</small></span></button>
@@ -7064,7 +7111,9 @@ function stRenderShooters() {
   box.innerHTML = `<div class="ps2">
     ${stHeader(stSession.stages[si].name, { back: "st-back-squads", pill: `${stScoredCount(si)}/${stSession.shooters.length}` })}
     ${stStageTabs(si, "st-stage-shooters")}
-    ${stSession.shooters.map((sh, hi) => {
+    ${stSquadCallHtml(si)}
+    ${stOrder(si).map(hi => {
+      const sh = stSession.shooters[hi];
       const e = stSession.entries[si + "|" + hi];
       const st = stSession.stages[si];
       const sc = e ? stScore(e, sh.major, st) : null;
@@ -7072,11 +7121,11 @@ function stRenderShooters() {
         ? `<span class="ps2-hf">HF: ${sc.hf.toFixed(4)}${e.signed && e.signed.shooter ? ' <span class="ps2-s">S</span>' : ""}</span><span>Time: ${e.dq ? "DQ" : e.time.toFixed(2)}</span><span class="ps2-mark ${e.result && e.result.ok ? "ok" : "bad"}">${e.result && e.result.ok ? "✓ fehlerfrei" : `✗ ${e.result ? e.result.errors.length : 0} Fehler`}</span>`
         : "Incomplete";
       return `<button type="button" class="ps2-item${e ? (e.result && e.result.ok ? " ps2-bar-green" : " ps2-bar-red") : ""}" data-action="st-shooter" data-index="${hi}">
-        <span class="ps2-item-title ps2-dimname">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></span>
+        <span class="ps2-item-title ps2-dimname">${e && e.dq ? '<span class="ps2-dq">(DQ)</span> ' : ""}${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></span>
         <span class="ps2-item-sub ps2-item-row">${status}</span>
       </button>`;
     }).join("")}
-    <p class="ps2-hint">Tipp: Antippen startet die Wertung. Ist ein Schütze schon gewertet, siehst du dort die Auswertung.</p>
+    <p class="ps2-hint">Tipp: Die Reihenfolge wechselt pro Stage (der Erste rückt ans Ende). Antippen startet die Wertung, bei gewerteten Schützen siehst du die Auswertung.</p>
   </div>`;
 }
 
@@ -7086,7 +7135,7 @@ function stRenderScore() {
   const box = document.getElementById("st-content");
   const st = stSession.stages[stState.stage], sh = stSession.shooters[stState.shooter];
   const truth = stSession.truth[stKey()];
-  if (!stState.draft) stState.draft = { time: 0, proc: 0, dq: false, dnf: false, rows: st.targets.map(t => t.kind === "steel" ? stSteelRow(t) : stEmptyRow()), signed: { ro: false, shooter: false } };
+  if (!stState.draft) stState.draft = { time: 0, proc: 0, dq: false, dqRules: [], dnf: false, rows: st.targets.map(t => t.kind === "steel" ? stSteelRow(t) : stEmptyRow()), signed: { ro: false, shooter: false } };
   const d = stState.draft;
   const complete = stEntryComplete(d, st);
   const started = stState.callIdx !== undefined && stState.callIdx !== null;
@@ -7103,12 +7152,29 @@ function stRenderScore() {
       }).join("")}
     </tr>`;
   };
+  if (d.dq) {
+    // DQ-Ansicht wie in PractiScore 2: Grund aus der Regelliste ankreuzen
+    box.innerHTML = `<div class="ps2">
+    ${stHeader("", { back: "st-back-shooters", pill: `${stScoredCount(stState.stage)}/${stSession.shooters.length}` })}
+    <div class="st-call${started ? "" : " st-call-idle"}" aria-live="polite">${stCallCardInner()}</div>
+    <h2 class="ps2-name"><span class="ps2-dq">(DQ)</span> ${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
+    <div class="ps2-sub">${st.name}</div>
+    <div class="ps2-dq-head"><span>Disqualification Details</span><b>${st.name}</b></div>
+    <div class="ps2-dq-list">${ST_DQ_RULES.map(([code, text]) => `<label class="ps2-check"><input type="checkbox" data-action="st-dq-rule" value="${code}"${(d.dqRules || []).includes(code) ? " checked" : ""}><span>${code} ${escapeHtml(text)}</span></label>`).join("")}</div>
+    <p class="ps2-hint" id="st-hint"></p>
+    <div class="ps2-bottom ps2-bottom-dq">
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-undo-flag">Remove DQ</button>
+      <button type="button" class="ps2-btn ps2-grey" data-action="st-dnf">DNF/0.0</button>
+      <button type="button" class="ps2-btn ${complete ? "ps2-blue" : "ps2-red"}" data-action="st-review">Review</button>
+    </div>
+  </div>`;
+    return;
+  }
   box.innerHTML = `<div class="ps2">
     ${stHeader("", { back: "st-back-shooters", pill: `${stScoredCount(stState.stage)}/${stSession.shooters.length}` })}
     <div class="st-call${started ? "" : " st-call-idle"}" aria-live="polite">${stCallCardInner()}</div>
-    <h2 class="ps2-name">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
+    <h2 class="ps2-name">${d.dq ? '<span class="ps2-dq">(DQ)</span> ' : ""}${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
     <div class="ps2-sub">${st.name}</div>
-    ${d.dq ? `<div class="ps2-flag">DQ eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
     ${d.dnf ? `<div class="ps2-flag">DNF/0.0 eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
     <label class="ps2-row"><span>Time</span><input id="st-time" type="text" inputmode="numeric" autocomplete="off" value="${d.time.toFixed(2)}" aria-label="Zeit, nur Ziffern: 1551 = 15.51"></label>
     <div class="ps2-row"><span>Procedurals/Warnings</span><span class="ps2-proc"><b id="st-proc">${d.proc}</b>
@@ -7169,16 +7235,17 @@ function stRenderReview() {
   const pad = (n) => String(n).padStart(2, "0");
   box.innerHTML = `<div class="ps2">
     ${stHeader("", { back: "st-back-score", pill: `${stScoredCount(stState.stage)}/${stSession.shooters.length}` })}
-    <h2 class="ps2-name">${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
+    <h2 class="ps2-name">${d.dq ? '<span class="ps2-dq">(DQ)</span> ' : ""}${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
     <div class="ps2-sub">${st.name}</div>
     <table class="ps2-review">
       <thead><tr><th colspan="2">${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}</th></tr></thead>
       <tbody>
-        ${d.dq ? `<tr><td>DQ</td><td>ja</td></tr>` : d.dnf ? `<tr><td>DNF</td><td>0.0</td></tr>` : ""}
+        ${d.dq ? `<tr><td colspan="2"><b>Disqualified</b></td></tr><tr><td colspan="2">${st.name}</td></tr>${(d.dqRules || []).map(c => `<tr><td colspan="2" class="ps2-dq-rule">${escapeHtml(stDqLabel(c))}</td></tr>`).join("")}` : `
+        ${d.dnf ? `<tr><td>DNF</td><td>0.0</td></tr>` : ""}
         ${ST_COLS.map(([k, l]) => `<tr><td>${l}</td><td>${sum(k)}</td></tr>`).join("")}
         <tr><td>Proc</td><td>${d.proc}</td></tr>
         <tr class="ps2-review-time"><td>Time</td><td>${d.time.toFixed(2)}</td></tr>
-        <tr><td>HF</td><td>${sc.hf.toFixed(4)}</td></tr>
+        <tr><td>HF</td><td>${sc.hf.toFixed(4)}</td></tr>`}
       </tbody>
     </table>
     <div class="ps2-review-btns">
@@ -7247,10 +7314,11 @@ function stRenderResult() {
     ${stHeader("", { back: "st-back-shooters" })}
     <div class="st-result ${ok ? "ok" : "bad"}">
       <div class="st-result-big">${ok ? "✓ Fehlerfrei gewertet" : `✗ ${e.result.errors.length} Fehler`}</div>
-      <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name} · ${e.result.secs ? `${e.result.secs} s für die Wertung` : ""}</div>
+      <div class="ps2-sub">${escapeHtml(stShooterName(sh))} · ${st.name}${e.result.secs ? ` · ${e.result.secs} s für die Wertung` : ""}</div>
     </div>
     ${ok ? "" : `<ul class="st-errors">${e.result.errors.map(x => `<li>${escapeHtml(x)}</li>`).join("")}</ul>`}
-    <p class="ps2-hint">Richtige Wertung: ${truth.dq ? `DQ (${escapeHtml(truth.dqReason)})` : `${truth.time.toFixed(2)} s, ${sc.points} Punkte, HF ${sc.hf.toFixed(4)}`}${stStats.streak > 1 ? ` · Serie: ${stStats.streak} fehlerfrei in Folge` : ""}</p>
+    <p class="ps2-hint">Richtige Wertung: ${truth.dq ? `DQ – ${escapeHtml(truth.dqRule ? stDqLabel(truth.dqRule) : truth.dqReason)}` : `${truth.time.toFixed(2)} s, ${sc.points} Punkte, HF ${sc.hf.toFixed(4)}`}${stStats.streak > 1 ? ` · Serie: ${stStats.streak} fehlerfrei in Folge` : ""}</p>
+    ${stSquadCallHtml(stState.stage)}
     <div class="ps2-bottom ps2-bottom-2">
       <button type="button" class="ps2-btn ps2-grey" data-action="st-back-shooters">Schützenliste</button>
       ${next ? `<button type="button" class="ps2-btn ps2-blue" data-action="st-next" data-stage="${next[0]}" data-index="${next[1]}">Nächster Schütze ›</button>`
@@ -7259,9 +7327,58 @@ function stRenderResult() {
   </div>`;
 }
 
+// Formulierungen für die Scorer-Ansage: wie im Verein bzw. international (USPSA/NROI)
+const ST_SQUAD_WORDS = {
+  verein: ["is on the line", "is on deck", "is in the hole"],
+  international: ["is the shooter", "is on deck", "is in the hole"]
+};
+
+// Schussreihenfolge je Stage wie bei der IROA-Rotation: pro Stage rückt der erste
+// Schütze ans Ende der Liste (Stage 1: A B C, Stage 2: B C A).
+function stOrder(si) {
+  const n = stSession.shooters.length, idx = Array.from({ length: n }, (_, i) => i);
+  const k = n ? si % n : 0;
+  return idx.slice(k).concat(idx.slice(0, k));
+}
+
+// Ansage des Scorers: wer schießt, wer ist „on deck“, wer „in the hole“
+function stSquadCall(si) {
+  const open = stOrder(si).filter(hi => !stSession.entries[si + "|" + hi]);
+  if (!open.length) return null;
+  const name = (hi) => { const sh = stSession.shooters[hi]; return `${sh.first} ${sh.last}`; };
+  const w = ST_SQUAD_WORDS[stStats.squadWords] || ST_SQUAD_WORDS.verein;
+  const parts = [`${name(open[0])} ${w[0]}.`];
+  if (open[1] !== undefined) parts.push(`${name(open[1])} ${w[1]}.`);
+  if (open[2] !== undefined) parts.push(`${name(open[2])} ${w[2]}.`);
+  return { text: parts.join(" "), shooter: open[0] };
+}
+
+function stSquadCallHtml(si) {
+  const call = stSquadCall(si);
+  if (!call) return `<div class="st-squadcall"><div class="st-squadcall-label">📣 Scorer</div><div>${escapeHtml(stSession.stages[si].name)} ist fertig gewertet${si < stSession.stages.length - 1 ? " – weiter zur nächsten Stage" : ""}.</div></div>`;
+  const hidden = stStats.level !== "lernen" && !stState.callShown;
+  return `<div class="st-squadcall">
+    <div class="st-squadcall-label">📣 Jetzt ansagen: Wer schießt, wer ist als Nächster dran, wer danach?</div>
+    ${hidden ? `<button type="button" class="ps2-btn ps2-grey st-squadcall-btn" data-action="st-call-show">Ansage prüfen</button>`
+      : `<div class="st-squadcall-text" lang="en">„${escapeHtml(call.text)}“</div>`}
+    <button type="button" class="ps2-link" data-action="st-call-speak">🔊 vorlesen</button>
+  </div>`;
+}
+
+function stSpeakSquad(si) {
+  const call = stSquadCall(si);
+  if (!call || !window.speechSynthesis || typeof SpeechSynthesisUtterance === "undefined") return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(call.text);
+    u.lang = "en-US";
+    window.speechSynthesis.speak(u);
+  } catch (e) { /* Sprachausgabe nicht verfügbar */ }
+}
+
 function stNextOpen() {
   const order = [];
-  stSession.stages.forEach((_, si) => stSession.shooters.forEach((_, hi) => order.push([si, hi])));
+  stSession.stages.forEach((_, si) => stOrder(si).forEach(hi => order.push([si, hi])));
   const cur = order.findIndex(([si, hi]) => si === stState.stage && hi === stState.shooter);
   return order.slice(cur + 1).concat(order.slice(0, cur)).find(([si, hi]) => !stSession.entries[si + "|" + hi]) || null;
 }
@@ -7331,6 +7448,13 @@ function handleStInput(e) {
       rev.classList.toggle("ps2-blue", ok); rev.classList.toggle("ps2-red", !ok);
     }
   }
+  if (e.target.dataset && e.target.dataset.action === "st-dq-rule" && stState.draft) {
+    const set = new Set(stState.draft.dqRules || []);
+    if (e.target.checked) set.add(e.target.value); else set.delete(e.target.value);
+    stState.draft.dqRules = ST_DQ_CODES.filter(c => set.has(c));
+    const rev = document.querySelector('#st-content [data-action="st-review"]');
+    if (rev) { const ok = stState.draft.dqRules.length > 0; rev.classList.toggle("ps2-blue", ok); rev.classList.toggle("ps2-red", !ok); }
+  }
   if (e.target.dataset && e.target.dataset.action === "st-voice") {
     stStats.voice = e.target.checked; saveStStats();
   }
@@ -7344,12 +7468,13 @@ function handleStClick(e) {
     case "st-home": stGo("home"); break;
     case "st-stats": stGo("stats"); break;
     case "st-level": stStats.level = btn.dataset.value; saveStStats(); stRenderHome(); break;
+    case "st-squadwords": stStats.squadWords = btn.dataset.value; saveStStats(); stRenderHome(); break;
     case "st-new":
       if (stSession && Object.keys(stSession.entries).length < stSession.stages.length * stSession.shooters.length && Object.keys(stSession.entries).length && !confirm("Das laufende Übungsmatch verwerfen und ein neues starten?")) break;
       stSession = stNewSession(); saveStSession(); stGo("stages", { draft: null }); break;
     case "st-enter": stGo("stages"); break;
     case "st-stage": stGo("squads", { stage: idx }); break;
-    case "st-stage-shooters": stGo("shooters", { stage: idx }); break;
+    case "st-stage-shooters": stGo("shooters", { stage: idx, callShown: false }); break;
     case "st-squad": stGo("shooters"); break;
     case "st-back-squads": stGo("squads"); break;
     case "st-back-shooters":
@@ -7360,7 +7485,7 @@ function handleStClick(e) {
       const si = a === "st-next" ? Number(btn.dataset.stage) : stState.stage;
       const done = stSession.entries[si + "|" + idx];
       if (done) stGo("result", { stage: si, shooter: idx });
-      else stGo("score", { stage: si, shooter: idx, draft: null, callIdx: null, calls: null, startedAt: null });
+      else stGo("score", { stage: si, shooter: idx, draft: null, callIdx: null, calls: null, startedAt: null, callShown: false });
       break;
     }
     case "st-start": {
@@ -7388,17 +7513,20 @@ function handleStClick(e) {
       stState.draft.proc = Math.max(0, Math.min(20, stState.draft.proc + Number(btn.dataset.delta)));
       stRefreshScore(); break;
     case "st-dq":
-      if (confirm("Schützen disqualifizieren (DQ)?")) { stState.draft.dq = true; stState.draft.dnf = false; stRefreshScore(); }
+      if (confirm(`Match Disqualification\n\nDisqualify shooter "${stShooterName(stSession.shooters[stState.shooter])}" from match?`)) {
+        stState.draft.dq = true; stState.draft.dnf = false; stState.draft.dqRules = []; stRefreshScore();
+      }
       break;
     case "st-dnf":
       if (confirm("Stage als DNF mit 0.0 werten?")) { stState.draft.dnf = true; stState.draft.dq = false; stRefreshScore(); }
       break;
-    case "st-undo-flag": stState.draft.dq = false; stState.draft.dnf = false; stRefreshScore(); break;
+    case "st-undo-flag": stState.draft.dq = false; stState.draft.dqRules = []; stState.draft.dnf = false; stRefreshScore(); break;
     case "st-review": {
       const st = stSession.stages[stState.stage];
       if (!stEntryComplete(stState.draft, st)) {
         const d = stState.draft;
         const open = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "").length;
+        if (d.dq) { stFlash(null, "Bitte den DQ-Grund ankreuzen."); break; }
         const over = st.targets.filter((t, i) => stRowState(d.rows[i], t) === "over").length;
         stFlash(null, !(d.time > 0) ? "Zeit fehlt noch (nur Ziffern: 1551 = 15.51)." : over ? `${over} Ziel${over === 1 ? " hat" : "e haben"} zu viele Treffer (rot) – Feld gedrückt halten zum Löschen.` : `${open} Ziel${open === 1 ? "" : "e"} noch nicht vollständig.`);
         break;
@@ -7408,6 +7536,8 @@ function handleStClick(e) {
       break;
     }
     case "st-back-score": stState.view = "score"; stRenderScore(); break;
+    case "st-call-show": stState.callShown = true; renderSt(); break;
+    case "st-call-speak": stSpeakSquad(stState.stage); break;
     case "st-sign": stGo("sign", { signWho: btn.dataset.who, signInk: false }); break;
     case "st-back-review": stGo("review"); break;
     case "st-sign-clear": {
@@ -7421,10 +7551,10 @@ function handleStClick(e) {
       stState.draft.signed[stState.signWho] = true;
       stGo("review");
       break;
-    case "st-approve": stApprove(); break;
+    case "st-approve": stState.callShown = false; stApprove(); break;
     case "st-reset":
       if (confirm("Die gesamte Scorer-Statistik löschen?")) {
-        stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice }; saveStStats(); stRenderStats();
+        stStats = { ...stDefaultStats(), level: stStats.level, voice: stStats.voice, squadWords: stStats.squadWords }; saveStStats(); stRenderStats();
       }
       break;
   }

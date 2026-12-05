@@ -1524,6 +1524,10 @@ async function testScorerTrainer() {
   ok(E("stCompare")(stage, truth, { ...truth, dnf: false }).errors.length === 0, "richtige Eingabe hat keine Fehler");
   ok(E("stScore")({ ...truth, dnf: false, proc: 0, rows: [{ ...row(), a: 1, m: 1 }, { ...row(), a: 1, d: 1 }, { ...row(), a: 2 }] }, false, stage).points === 11, "Punkte: Stahl-Miss zählt −10 (4A 1D − 1 Mike = 11, Minor)");
   ok(E("stCompare")(stage, { ...truth, dq: true, dqReason: "x" }, wrong).cats[0] === "DQ", "verpasste DQ wird erkannt");
+  const dqTruth = { ...truth, dq: true, dqRule: "10.5.10", dqReason: "Finger im Abzugsbügel beim Magazinwechsel." };
+  ok(E("stCompare")(stage, dqTruth, { dq: true, dqRules: ["10.5.10"] }).errors.length === 0, "DQ mit richtigem Grund ist fehlerfrei");
+  ok(E("stCompare")(stage, dqTruth, { dq: true, dqRules: ["10.5.9"] }).cats[0] === "DQ-Grund", "falscher DQ-Grund wird erkannt");
+  ok(E("ST_DQ_SCENES").every(([code]) => E("ST_DQ_CODES").includes(code)) && E("ST_DQ_RULES").length === 26, "jede DQ-Situation passt zu einer Regel der PractiScore-Liste");
 
   E("openScorerTrainer")();
   ok(!$("#st-overlay").classList.contains("hidden") && $("#st-content .ps2-title").textContent === "Scorer-Training", "Scorer-Training öffnet sich");
@@ -1574,6 +1578,41 @@ async function testScorerTrainer() {
   ok(E("stState").draft.rows[1].a === 0, "Klick nach dem Halten wird ignoriert");
   $('#st-content [data-action="st-review"]').click();
   ok($("#st-hint").textContent.includes("Zeit fehlt"), "unvollständige Wertung: Review zeigt, was fehlt");
+
+  // DQ-Ablauf wie in PractiScore 2
+  E('stSession.entries = {}; stSession.truth["0|0"] = ' + JSON.stringify({ ...truth, dq: true, dqRule: "10.4.3", dqReason: "Beim Magazinwechsel löst sich ein Schuss.", time: 0, proc: 0, rows: [row(), row(), row()] }) + ';');
+  E("stGo")("score", { stage: 0, shooter: 0, draft: null, callIdx: null, calls: null });
+  $('#st-content [data-action="st-start"]').click();
+  ok($("#st-content .st-call-dq") && $("#st-content .st-call-say").textContent.includes("Magazinwechsel"), "RO beschreibt die DQ-Situation");
+  w.confirmAnswer = true;
+  $('#st-content [data-action="st-dq"]').click();
+  ok(w.lastConfirm.includes("Match Disqualification") && $("#st-content .ps2-dq") && $$("#st-content .ps2-check").length === 26, "DQ: Rückfrage, (DQ) beim Namen und Regelliste zum Ankreuzen");
+  ok($('#st-content [data-action="st-review"]').classList.contains("ps2-red"), "ohne DQ-Grund bleibt Review rot");
+  const box = $('#st-content input[value="10.4.3"]');
+  box.checked = true; box.dispatchEvent(new w.Event("change", { bubbles: true }));
+  ok($('#st-content [data-action="st-review"]').classList.contains("ps2-blue"), "mit DQ-Grund wird Review blau");
+  $('#st-content [data-action="st-review"]').click();
+  ok($("#st-content .ps2-review").textContent.includes("Disqualified") && $("#st-content .ps2-dq-rule").textContent.includes("10.4.3"), "Review zeigt Disqualified mit Stage und Regel");
+  $('#st-content [data-action="st-approve"]').click();
+  ok($("#st-content .st-result.ok"), "DQ mit richtigem Grund wird als fehlerfrei gewertet");
+
+  // Schussreihenfolge und Scorer-Ansage
+  E('stSession.shooters = [{first:"Thomas",last:"Huber",div:"P",major:false,cat:""},{first:"Julia",last:"Moser",div:"O",major:true,cat:""},{first:"Peter",last:"Lang",div:"S",major:false,cat:""}]; stSession.entries = {};');
+  ok(E("stOrder")(0).join() === "0,1,2" && E("stOrder")(1).join() === "1,2,0", "Reihenfolge rotiert pro Stage (IROA)");
+  ok(E("stSquadCall")(0).text === "Thomas Huber is on the line. Julia Moser is on deck. Peter Lang is in the hole.", "Ansage wie im Verein: on the line, on deck, in the hole");
+  E('stStats.squadWords = "international"');
+  ok(E("stSquadCall")(0).text === "Thomas Huber is the shooter. Julia Moser is on deck. Peter Lang is in the hole.", "Ansage international: shooter, on deck, in the hole");
+  E('stStats.squadWords = "verein"');
+  E('stSession.entries["0|0"] = { dq: false, rows: [] };');
+  ok(E("stSquadCall")(0).text === "Julia Moser is on the line. Peter Lang is on deck.", "nach dem Werten rückt die Reihenfolge nach");
+  ok(E("stSquadCall")(1).text.startsWith("Julia Moser is on the line."), "Stage 2 beginnt mit dem Zweiten");
+  E("stGo")("shooters", { stage: 1 });
+  ok($("#st-content .st-squadcall-text") && $$("#st-content .ps2-item-title")[0].textContent.includes("Moser"), "Schützenliste in Schussreihenfolge mit Ansage (Stufe Lernen)");
+  E('stStats.level = "match"'); E("stGo")("shooters", { stage: 1, callShown: false });
+  ok(!$("#st-content .st-squadcall-text") && $('#st-content [data-action="st-call-show"]'), "Stufe Match: Ansage erst nach „Ansage prüfen“");
+  $('#st-content [data-action="st-call-show"]').click();
+  ok($("#st-content .st-squadcall-text"), "Ansage wird aufgedeckt");
+  E('stStats.level = "lernen"');
 
   w.localStorage.setItem("ipscScorerSession", '{"stages":[{"type":"x","targets":[{"kind":"<img src=x onerror=window.pwned=7>","label":"<b>"}]}],"shooters":[{"last":"<img src=x onerror=window.pwned=8>","first":"x"}],"truth":{}}');
   const clean = E("sanitizeStSession")(JSON.parse(w.localStorage.getItem("ipscScorerSession")));
