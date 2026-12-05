@@ -12,7 +12,7 @@ let planProgress = {};
 let goals = {};
 
 // Versionsnummer der App. Bei jeder Veröffentlichung hier UND in sw.js erhöhen.
-const APP_VERSION = "2026.12.05.10";
+const APP_VERSION = "2026.12.05.11";
 
 const CUSTOM_STORAGE_KEY = "ipscCustomDrills";
 const EDITED_BUILTINS_KEY = "ipscEditedBuiltins";
@@ -6421,6 +6421,28 @@ function renderTmScore(tm) {
 
 function tmFormatTime(t) { return t.toFixed(2).replace(".", ","); }
 
+// Zeit-Eingabe wie an der Kassa: Ziffern werden immer hinten angehängt,
+// egal wo der Cursor gerade steht (Handys setzen ihn nach dem Umformatieren
+// oft an den Anfang, dann wurde aus 751 → 70,51). Grundlage ist die bisherige
+// Zeit, nicht der angezeigte Text.
+function timeDigitsFromInput(e, prevTime) {
+  let prev = prevTime > 0 ? String(Math.round(prevTime * 100)) : "";
+  const type = e.inputType || "";
+  if (type.startsWith("delete")) {
+    prev = type === "deleteContentBackward" && e.target.value !== "" ? prev.slice(0, -1) : "";
+    // Ganzes Feld markiert und gelöscht → leer
+    if (e.target.value.replace(/\D/g, "").replace(/^0+/, "") === "") prev = "";
+    return prev;
+  }
+  if (type === "insertText" && typeof e.data === "string") {
+    const add = e.data.replace(/\D/g, "");
+    // War der alte Inhalt markiert (überschrieben), neu beginnen
+    const base = e.target.value.replace(/\D/g, "").length <= add.length ? "" : prev;
+    return (base + add).replace(/^0+/, "").slice(0, 5);
+  }
+  return e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 5);
+}
+
 function updateTmLive() {
   const tm = tmCurrent();
   const el = document.getElementById("tm-live");
@@ -6528,7 +6550,7 @@ function handleTmInput(e) {
   if (e.target.id === "tm-time" && tmState.draft) {
     // Zeit wie an der Kassa eintippen: nur Ziffern, das Komma setzt die App
     // selbst vor die letzten zwei Stellen (1551 → 15,51 / 0800 → 8,00).
-    const digits = e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 5);
+    const digits = timeDigitsFromInput(e, tmState.draft.time);
     tmState.draft.time = digits ? Number(digits) / 100 : 0;
     e.target.value = digits ? tmFormatTime(tmState.draft.time) : "";
     try { e.target.setSelectionRange(e.target.value.length, e.target.value.length); } catch (err) { /* nicht unterstützt */ }
@@ -7236,7 +7258,7 @@ function stRenderScore() {
     <h2 class="ps2-name">${d.dq ? '<span class="ps2-dq">(DQ)</span> ' : ""}${escapeHtml(stShooterName(sh))} <span class="ps2-tag">${stShooterTag(sh)}</span></h2>
     <div class="ps2-sub">${st.name}</div>
     ${d.dnf ? `<div class="ps2-flag">DNF/0.0 eingetragen <button type="button" class="ps2-link" data-action="st-undo-flag">rückgängig</button></div>` : ""}
-    <label class="ps2-row"><span>Time</span><input id="st-time" type="text" inputmode="numeric" autocomplete="off" value="${d.time.toFixed(2)}" aria-label="Zeit, nur Ziffern: 1551 = 15.51"></label>
+    <label class="ps2-row"><span>Time</span><input id="st-time" type="text" inputmode="numeric" autocomplete="off" value="${d.time ? d.time.toFixed(2) : ""}" placeholder="0.00" aria-label="Zeit, nur Ziffern: 1551 = 15.51"></label>
     <div class="ps2-row"><span>Procedurals/Warnings</span><span class="ps2-proc"><b id="st-proc">${d.proc}</b>
       <button type="button" class="ps2-pm" data-action="st-proc" data-delta="-1" aria-label="Procedural weniger">−</button>
       <button type="button" class="ps2-pm" data-action="st-proc" data-delta="1" aria-label="Procedural mehr">+</button></span></div>
@@ -7513,9 +7535,9 @@ function stFlash(btn, text) {
 
 function handleStInput(e) {
   if (e.target.id === "st-time" && stState.draft) {
-    const digits = e.target.value.replace(/\D/g, "").replace(/^0+/, "").slice(0, 5);
+    const digits = timeDigitsFromInput(e, stState.draft.time);
     stState.draft.time = digits ? Number(digits) / 100 : 0;
-    e.target.value = stState.draft.time.toFixed(2);
+    e.target.value = digits ? stState.draft.time.toFixed(2) : "";
     try { e.target.setSelectionRange(e.target.value.length, e.target.value.length); } catch (err) { /* nicht unterstützt */ }
     const rev = document.querySelector('#st-content [data-action="st-review"]');
     if (rev) {
